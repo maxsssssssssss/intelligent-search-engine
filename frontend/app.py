@@ -29,6 +29,11 @@ def get_used_agents(data: dict[str, Any]) -> list[str]:
     return []
 
 
+def get_routing_result(data: dict[str, Any]) -> dict[str, Any]:
+    routing = data.get("routing_result") or data.get("routing") or {}
+    return routing if isinstance(routing, dict) else {}
+
+
 def upload_file() -> None:
     uploaded_file = st.session_state.get("uploaded_file")
     if uploaded_file is None:
@@ -89,6 +94,8 @@ def run_search(query: str) -> None:
     data = response.json()
     sources = data.get("sources", [])
     used_agents = get_used_agents(data)
+    routing_result = get_routing_result(data)
+    selected_sources = routing_result.get("selected_sources", [])
     latency_ms = data.get("latency_ms", frontend_latency_ms)
     retrieved_chunks = data.get("retrieved_chunks", [])
 
@@ -99,6 +106,16 @@ def run_search(query: str) -> None:
     col_sources.metric("Sources", len(sources) if isinstance(sources, list) else 0)
     col_agents.metric("Used agents", len(used_agents))
     col_latency.metric("Latency ms", latency_ms)
+
+    st.subheader("Routing")
+    route_cols = st.columns(3)
+    route_cols[0].metric("Selected sources", len(selected_sources) if isinstance(selected_sources, list) else 0)
+    route_cols[1].metric("Confidence", routing_result.get("confidence", 0.0))
+    route_cols[2].metric("Fallback", routing_result.get("fallback_source", ""))
+    if selected_sources:
+        st.write(", ".join(selected_sources))
+    st.write(routing_result.get("reason", "No routing reason returned."))
+    st.json(routing_result)
 
     st.subheader("Sources")
     if sources:

@@ -2,17 +2,18 @@
 
 Agentic-RAG Intelligent Search Engine scaffold.
 
-Phase 2 includes:
+Phase 3 includes:
 
 - FastAPI backend
 - `/health`, `/search`, and `/upload` endpoints
 - Local RAG indexing and retrieval for PDF, TXT, and Markdown uploads
-- Mock responses for non-RAG agents
+- Deterministic Router Agent with confidence, fallback source, and routing reasons
+- Mock responses for non-RAG sources
 - Pydantic schemas
 - Streamlit frontend
 - Basic pytest tests
 
-Phase 2 only covers Local RAG. Later phases will add web search, weather, finance, maps, navigation, image search, cache, async execution, tracing, and evaluation.
+Phase 3 only adds source routing. Later phases will add real web search, weather, finance, maps, navigation, image search, cache, async execution, tracing, and evaluation.
 
 ## Setup
 
@@ -49,6 +50,32 @@ The frontend will be available at `http://localhost:8501`.
 5. Ask a question about the uploaded document in the search box.
 
 The search response shows the answer, sources, used agents, latency, retrieved chunks, and raw JSON.
+
+## Router Agent
+
+The router is deterministic and rule-based. It returns:
+
+- `selected_sources`
+- `confidence`
+- `fallback_source`
+- `reason`
+- `rewritten_query`
+- `required_params`
+
+Supported source labels are `local_rag`, `web_search`, `weather`, `finance`, `maps`, `navigation`, `image_search`, and `hybrid`.
+
+Example queries:
+
+- `Summarize my uploaded notes` -> `local_rag`
+- `Will it rain tomorrow?` -> `weather`
+- `What is Apple's stock price?` -> `finance`
+- `Give me driving directions to the airport` -> `navigation`
+- `Find a nearby restaurant` -> `maps`
+- `Find a photo of the Golden Gate Bridge` -> `image_search`
+- `Latest news about electric vehicles` -> `web_search`
+- `Latest weather news according to my uploaded notes` -> `hybrid`
+
+External sources are still mocked in Phase 3. Local RAG remains the only implemented retrieval source.
 
 ## Test
 

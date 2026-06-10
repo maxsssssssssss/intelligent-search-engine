@@ -57,19 +57,23 @@ def test_search_returns_mock_response() -> None:
     assert response.status_code == 200
     data = response.json()
     assert data["query"] == "What is the weather today?"
-    assert data["routing"]["selected_agents"] == ["weather"]
+    assert data["routing"]["selected_sources"][0] == "hybrid"
+    assert "weather" in data["routing"]["selected_agents"]
+    assert "web_search" in data["routing_result"]["selected_sources"]
+    assert data["routing_result"]["fallback_source"] == "web_search"
     assert data["agent_results"][0]["agent_name"] == "weather"
     assert data["sources"] == []
 
 
 def test_search_uses_local_rag_for_document_query() -> None:
-    routes.local_rag_service = FakeLocalRAGService(has_documents=False)
+    routes.local_rag_service = FakeLocalRAGService(has_documents=True)
     response = client.post("/search", json={"query": "Summarize my uploaded notes"})
 
     assert response.status_code == 200
     data = response.json()
     assert data["answer"] == "Fake local answer for Summarize my uploaded notes"
     assert data["used_agents"] == ["local_rag"]
+    assert data["routing_result"]["selected_sources"] == ["local_rag"]
     assert data["sources"] == ["notes.txt chunk 0"]
     assert data["retrieved_chunks"][0]["metadata"]["source_file"] == "notes.txt"
 

@@ -1,14 +1,26 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
 
 
 class SearchRequest(BaseModel):
     query: str = Field(..., min_length=1, description="User search query.")
+    indexed_documents_available: bool | None = Field(
+        default=None,
+        description="Optional router hint used by tests or future clients.",
+    )
 
 
 class RoutingResult(BaseModel):
-    selected_agents: list[str]
+    selected_sources: list[str]
     confidence: float = Field(..., ge=0.0, le=1.0)
+    fallback_source: str
     reason: str
+    rewritten_query: str | None = None
+    required_params: dict[str, str | int | float | bool | None] = Field(default_factory=dict)
+
+    @computed_field
+    @property
+    def selected_agents(self) -> list[str]:
+        return self.selected_sources
 
 
 class AgentResult(BaseModel):
@@ -28,6 +40,7 @@ class SearchResponse(BaseModel):
     query: str
     answer: str
     routing: RoutingResult
+    routing_result: RoutingResult
     agent_results: list[AgentResult]
     sources: list[str] = Field(default_factory=list)
     used_agents: list[str] = Field(default_factory=list)
