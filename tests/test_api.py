@@ -89,6 +89,42 @@ class FakeWebSearchAgent:
         ]
 
 
+class FakeWeatherAgent:
+    def search(self, query: str):
+        from backend.schemas import AgentResult
+
+        return [
+            AgentResult(
+                agent_name="weather",
+                title="Weather for New York",
+                snippet="Forecast for New York: high 75F, low 60F, precipitation probability 80%.",
+                url="https://api.open-meteo.com/v1/forecast",
+                content="Forecast for New York: high 75F, low 60F, precipitation probability 80%.",
+                sources=["https://api.open-meteo.com/v1/forecast"],
+                confidence=0.8,
+                source_type="weather",
+            )
+        ]
+
+
+class FakeFinanceAgent:
+    def search(self, query: str):
+        from backend.schemas import AgentResult
+
+        return [
+            AgentResult(
+                agent_name="finance",
+                title="AAPL stock quote",
+                snippet="AAPL latest quote: $195.12, change 1.23 (0.63%).",
+                url="https://www.alphavantage.co/query",
+                content="AAPL latest quote: $195.12, change 1.23 (0.63%).",
+                sources=["https://www.alphavantage.co/query"],
+                confidence=0.8,
+                source_type="finance",
+            )
+        ]
+
+
 def test_health() -> None:
     response = client.get("/health")
 
@@ -99,6 +135,7 @@ def test_health() -> None:
 def test_search_returns_mock_response() -> None:
     routes.local_rag_service = FakeLocalRAGService(has_documents=False)
     routes.web_search_agent = FakeWebSearchAgent()
+    routes.weather_agent = FakeWeatherAgent()
     response = client.post("/search", json={"query": "What is the weather today?"})
 
     assert response.status_code == 200
@@ -109,7 +146,7 @@ def test_search_returns_mock_response() -> None:
     assert "web_search" in data["routing_result"]["selected_sources"]
     assert data["routing_result"]["fallback_source"] == "web_search"
     assert {result["agent_name"] for result in data["agent_results"]} == {"weather", "web_search"}
-    assert data["sources"] == ["https://example.com/ai-agents"]
+    assert data["sources"] == ["https://example.com/ai-agents", "https://api.open-meteo.com/v1/forecast"]
 
 
 def test_search_uses_local_rag_for_document_query() -> None:
@@ -139,6 +176,36 @@ def test_search_latest_news_query_uses_web_search() -> None:
     assert data["agent_results"][0]["url"] == "https://example.com/ai-agents"
     assert data["sources"] == ["https://example.com/ai-agents"]
     assert "top web search snippets" in data["answer"]
+
+
+def test_search_weather_query_uses_weather_agent() -> None:
+    routes.local_rag_service = FakeLocalRAGService(has_documents=False)
+    routes.weather_agent = FakeWeatherAgent()
+
+    response = client.post("/search", json={"query": "What is the weather in New York tomorrow?"})
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["routing_result"]["selected_sources"] == ["weather"]
+    assert data["agent_results"][0]["agent_name"] == "weather"
+    assert data["agent_results"][0]["source_type"] == "weather"
+    assert data["sources"] == ["https://api.open-meteo.com/v1/forecast"]
+    assert "Weather:" in data["answer"]
+
+
+def test_search_finance_query_uses_finance_agent() -> None:
+    routes.local_rag_service = FakeLocalRAGService(has_documents=False)
+    routes.finance_agent = FakeFinanceAgent()
+
+    response = client.post("/search", json={"query": "What is Apple's stock price?"})
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["routing_result"]["selected_sources"] == ["finance"]
+    assert data["agent_results"][0]["agent_name"] == "finance"
+    assert data["agent_results"][0]["source_type"] == "finance"
+    assert data["sources"] == ["https://www.alphavantage.co/query"]
+    assert "Finance:" in data["answer"]
 
 
 def test_search_web_search_failure_does_not_crash() -> None:

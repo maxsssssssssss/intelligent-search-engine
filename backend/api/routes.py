@@ -4,6 +4,8 @@ from time import perf_counter
 from fastapi import APIRouter, File, HTTPException, UploadFile
 
 from backend.schemas import SearchRequest, SearchResponse, UploadResponse
+from backend.agents.finance_agent import FinanceAgent
+from backend.agents.weather_agent import WeatherAgent
 from backend.agents.web_search_agent import WebSearchAgent
 from backend.rag.local_rag import LocalRAGService
 from backend.services.mock_agents import run_mock_agents
@@ -12,6 +14,8 @@ from backend.services.router import route_query
 router = APIRouter()
 local_rag_service = LocalRAGService()
 web_search_agent = WebSearchAgent()
+weather_agent = WeatherAgent()
+finance_agent = FinanceAgent()
 logger = logging.getLogger(__name__)
 
 
@@ -35,6 +39,8 @@ def search(request: SearchRequest) -> SearchResponse:
     selected_sources = [source for source in routing.selected_sources if source != "hybrid"]
     should_use_local_rag = "local_rag" in selected_sources and local_rag_service.has_documents()
     should_use_web_search = "web_search" in selected_sources
+    should_use_weather = "weather" in selected_sources
+    should_use_finance = "finance" in selected_sources
 
     answer_parts: list[str] = []
     all_sources: list[str] = []
@@ -52,10 +58,22 @@ def search(request: SearchRequest) -> SearchResponse:
         answer_parts.append(_build_web_search_answer(web_results))
         all_sources.extend(_web_sources(web_results))
 
+    if should_use_weather:
+        weather_results = weather_agent.search(request.query)
+        agent_results.extend(weather_results)
+        answer_parts.append(_build_agent_answer("Weather", weather_results))
+        all_sources.extend(_agent_sources(weather_results))
+
+    if should_use_finance:
+        finance_results = finance_agent.search(request.query)
+        agent_results.extend(finance_results)
+        answer_parts.append(_build_agent_answer("Finance", finance_results))
+        all_sources.extend(_agent_sources(finance_results))
+
     planned_mock_sources = [
         source
         for source in selected_sources
-        if source not in {"local_rag", "web_search"} and source in _planned_external_sources()
+        if source not in {"local_rag", "web_search", "weather", "finance"} and source in _planned_external_sources()
     ]
     if planned_mock_sources:
         agent_results.extend(_mock_external_agent_results(request.query, planned_mock_sources))
@@ -172,6 +190,24 @@ def _build_web_search_answer(results: list) -> str:
 
 def _web_sources(results: list) -> list[str]:
     return [result.url for result in results if result.source_type == "web_search" and result.url]
+
+
+def _build_agent_answer(label: str, results: list) -> str:
+    usable_results = [result for result in results if not result.error and result.snippet]
+    failed_results = [result for result in results if result.error]
+
+    if usable_results:
+        snippets = [result.snippet or result.content for result in usable_results[:3]]
+        return f"{label}: " + " ".join(snippets)
+
+    if failed_results:
+        return f"{label} lookup was attempted but failed: {failed_results[0].error}"
+
+    return f"{label} lookup did not return usable results."
+
+
+def _agent_sources(results: list) -> list[str]:
+    return [result.url for result in results if result.url and not result.error]
 
 
 def _dedupe_strings(values: list[str]) -> list[str]:

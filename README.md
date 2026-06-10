@@ -2,19 +2,21 @@
 
 Agentic-RAG Intelligent Search Engine scaffold.
 
-Phase 4A includes:
+Phase 4B includes:
 
 - FastAPI backend
 - `/health`, `/search`, and `/upload` endpoints
 - Local RAG indexing and retrieval for PDF, TXT, and Markdown uploads
 - Deterministic Router Agent with confidence, fallback source, and routing reasons
 - Web Search Agent for `web_search` routed queries
+- Weather Agent for `weather` routed queries
+- Finance Agent for `finance` routed queries
 - Mock responses for non-RAG sources
 - Pydantic schemas
 - Streamlit frontend
 - Basic pytest tests
 
-Phase 4A only adds real web search on top of Local RAG and routing. Later phases will add real weather, finance, maps, navigation, image search, cache, async execution, tracing, and evaluation.
+Phase 4B adds weather and finance agents on top of Local RAG, routing, and web search. Later phases will add real maps, navigation, image search, cache, async execution, tracing, and evaluation.
 
 ## Setup
 
@@ -76,7 +78,7 @@ Example queries:
 - `Latest news about electric vehicles` -> `web_search`
 - `Latest weather news according to my uploaded notes` -> `hybrid`
 
-Local RAG and Web Search are implemented. Weather, finance, maps, navigation, and image search remain mocked.
+Local RAG, Web Search, Weather, and Finance are implemented. Maps, navigation, and image search remain mocked.
 
 ## Web Search Agent
 
@@ -90,7 +92,37 @@ Search the latest news about AI agents
 
 Expected routing: `web_search`. The response should include web result URLs in `sources` and detailed web results in `agent_results`.
 
-Weather, finance, maps, navigation, and image search are still planned for later phases and remain mocked.
+Maps, navigation, and image search are still planned for later phases and remain mocked.
+
+## Weather Agent
+
+The Phase 4B Weather Agent uses Open-Meteo. Open-Meteo does not require an API key for the basic weather and geocoding calls used here.
+
+Example queries:
+
+- `What is the weather in New York tomorrow?`
+- `What is the temperature in Princeton today?`
+- `Will it rain in Jersey City tomorrow?`
+
+The agent extracts a simple location and date hint, calls Open-Meteo geocoding and forecast endpoints, and returns normalized weather results in `agent_results`.
+
+## Finance Agent
+
+The Phase 4B Finance Agent uses Alpha Vantage when `ALPHA_VANTAGE_API_KEY` is configured.
+
+Set the key in your local `.env` or shell environment:
+
+```powershell
+$env:ALPHA_VANTAGE_API_KEY="your-key-here"
+```
+
+Example queries:
+
+- `What is Apple's stock price?`
+- `What is Tesla's stock price?`
+- `What are Nvidia earnings?`
+
+Supported built-in company mappings include Apple, Tesla, Nvidia, Microsoft, Google/Alphabet, Amazon, and Meta. If `ALPHA_VANTAGE_API_KEY` is missing, the finance agent returns a graceful fallback message instead of crashing.
 
 ## Phase 3.5 Demo Flow
 
