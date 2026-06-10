@@ -5,5 +5,8 @@ pytest==8.3.4
 python-dotenv==1.0.1
 python-multipart==0.0.20
 requests==2.32.3
+sentence-transformers==3.3.1
+chromadb==0.5.23
+PyPDF2==3.0.1
 streamlit==1.41.1
 uvicorn[standard]==0.34.0

@@ -32,6 +32,7 @@ def get_used_agents(data: dict[str, Any]) -> list[str]:
 def upload_file() -> None:
     uploaded_file = st.session_state.get("uploaded_file")
     if uploaded_file is None:
+        st.warning("Choose a file before uploading.")
         return
 
     files = {
@@ -42,30 +43,54 @@ def upload_file() -> None:
         )
     }
 
-    try:
-        response = requests.post(UPLOAD_URL, files=files, timeout=15)
-        response.raise_for_status()
-    except requests.RequestException as exc:
-        st.error(f"Upload failed: {exc}")
-        return
+    with st.spinner("Uploading and indexing document..."):
+        started_at = perf_counter()
+        try:
+            response = requests.post(UPLOAD_URL, files=files, timeout=120)
+            latency_ms = round((perf_counter() - started_at) * 1000, 2)
+            response.raise_for_status()
+        except requests.Timeout as exc:
+            st.session_state["upload_error"] = (
+                f"Upload timed out after 120 seconds while calling {UPLOAD_URL}: {exc}"
+            )
+            st.session_state.pop("upload_response", None)
+            return
+        except requests.RequestException as exc:
+            detail = ""
+            if getattr(exc, "response", None) is not None:
+                detail = f" Response: {exc.response.text}"
+            st.session_state["upload_error"] = f"Upload failed while calling {UPLOAD_URL}: {exc}{detail}"
+            st.session_state.pop("upload_response", None)
+            return
 
-    st.success(response.json().get("message", "File uploaded."))
+    data = response.json()
+    data["frontend_latency_ms"] = latency_ms
+    st.session_state["upload_response"] = data
+    st.session_state.pop("upload_error", None)
 
 
 def run_search(query: str) -> None:
-    started_at = perf_counter()
-
-    try:
-        response = requests.post(SEARCH_URL, json={"query": query}, timeout=30)
-        latency_ms = round((perf_counter() - started_at) * 1000, 2)
-        response.raise_for_status()
-    except requests.RequestException as exc:
-        st.error(f"Search failed: {exc}")
-        return
+    with st.spinner("Searching local documents..."):
+        started_at = perf_counter()
+        try:
+            response = requests.post(SEARCH_URL, json={"query": query}, timeout=60)
+            frontend_latency_ms = round((perf_counter() - started_at) * 1000, 2)
+            response.raise_for_status()
+        except requests.Timeout as exc:
+            st.error(f"Search timed out after 60 seconds while calling {SEARCH_URL}: {exc}")
+            return
+        except requests.RequestException as exc:
+            detail = ""
+            if getattr(exc, "response", None) is not None:
+                detail = f" Response: {exc.response.text}"
+            st.error(f"Search failed while calling {SEARCH_URL}: {exc}{detail}")
+            return
 
     data = response.json()
     sources = data.get("sources", [])
     used_agents = get_used_agents(data)
+    latency_ms = data.get("latency_ms", frontend_latency_ms)
+    retrieved_chunks = data.get("retrieved_chunks", [])
 
     st.subheader("Answer")
     st.write(data.get("answer", "No answer returned."))
@@ -88,6 +113,17 @@ def run_search(query: str) -> None:
     else:
         st.write("No agents reported.")
 
+    st.subheader("Retrieved Chunks")
+    if retrieved_chunks:
+        for index, chunk in enumerate(retrieved_chunks, start=1):
+            with st.expander(f"Chunk {index}"):
+                st.write(chunk.get("text", ""))
+                st.json(chunk.get("metadata", {}))
+                if chunk.get("score") is not None:
+                    st.caption(f"score: {chunk['score']}")
+    else:
+        st.write("No chunks retrieved.")
+
     st.subheader("Raw JSON Response")
     st.json(data)
 
@@ -97,12 +133,26 @@ st.title("Intelligent Search Engine")
 
 with st.sidebar:
     st.header("Upload")
-    st.file_uploader(
+    uploaded_file = st.file_uploader(
         "Choose a document",
         type=["pdf", "txt", "md"],
         key="uploaded_file",
-        on_change=upload_file,
     )
+    st.caption(f"Uploads are sent to {UPLOAD_URL}")
+    st.button(
+        "Upload and index",
+        type="primary",
+        disabled=uploaded_file is None,
+        on_click=upload_file,
+    )
+
+    if st.session_state.get("upload_error"):
+        st.error(st.session_state["upload_error"])
+
+    if st.session_state.get("upload_response"):
+        upload_response = st.session_state["upload_response"]
+        st.success(upload_response.get("message", "File indexed."))
+        st.json(upload_response)
 
 st.header("Search")
 query = st.text_input("Search query")
