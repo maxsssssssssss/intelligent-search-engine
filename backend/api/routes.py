@@ -4,12 +4,14 @@ from time import perf_counter
 from fastapi import APIRouter, File, HTTPException, UploadFile
 
 from backend.schemas import SearchRequest, SearchResponse, UploadResponse
+from backend.agents.web_search_agent import WebSearchAgent
 from backend.rag.local_rag import LocalRAGService
 from backend.services.mock_agents import run_mock_agents
 from backend.services.router import route_query
 
 router = APIRouter()
 local_rag_service = LocalRAGService()
+web_search_agent = WebSearchAgent()
 logger = logging.getLogger(__name__)
 
 
@@ -32,51 +34,48 @@ def search(request: SearchRequest) -> SearchResponse:
     )
     selected_sources = [source for source in routing.selected_sources if source != "hybrid"]
     should_use_local_rag = "local_rag" in selected_sources and local_rag_service.has_documents()
+    should_use_web_search = "web_search" in selected_sources
 
+    answer_parts: list[str] = []
+    all_sources: list[str] = []
+    agent_results = []
+    retrieved_chunks = []
     if should_use_local_rag:
         rag_result = local_rag_service.search(request.query)
-        external_sources = [
-            source
-            for source in selected_sources
-            if source != "local_rag" and source in _planned_external_sources()
-        ]
-        answer = rag_result["answer"]
-        agent_results = []
-        if external_sources:
-            agent_results = _mock_external_agent_results(request.query, external_sources)
-            planned = ", ".join(external_sources)
-            answer = f"{answer}\n\nPlanned later-phase sources not executed yet: {planned}."
+        answer_parts.append(rag_result["answer"])
+        all_sources.extend(rag_result["sources"])
+        retrieved_chunks = rag_result["retrieved_chunks"]
 
-        return SearchResponse(
-            query=request.query,
-            answer=answer,
-            routing=routing,
-            routing_result=routing,
-            agent_results=agent_results,
-            sources=rag_result["sources"],
-            used_agents=routing.selected_sources,
-            latency_ms=rag_result["latency_ms"],
-            retrieved_chunks=rag_result["retrieved_chunks"],
-        )
+    if should_use_web_search:
+        web_results = web_search_agent.search(request.query)
+        agent_results.extend(web_results)
+        answer_parts.append(_build_web_search_answer(web_results))
+        all_sources.extend(_web_sources(web_results))
+
+    planned_mock_sources = [
+        source
+        for source in selected_sources
+        if source not in {"local_rag", "web_search"} and source in _planned_external_sources()
+    ]
+    if planned_mock_sources:
+        agent_results.extend(_mock_external_agent_results(request.query, planned_mock_sources))
+        answer_parts.append(_mock_answer_for_sources(planned_mock_sources))
 
     if "local_rag" in selected_sources and not local_rag_service.has_documents():
-        agent_results = _mock_external_agent_results(
-            request.query,
-            [source for source in selected_sources if source != "local_rag"],
-        )
+        answer_parts.append("Local RAG was selected, but no indexed documents are available yet. Upload a document first.")
+
+    if answer_parts:
         return SearchResponse(
             query=request.query,
-            answer="Local RAG was selected, but no indexed documents are available yet. Upload a document first.",
+            answer="\n\n".join(answer_parts),
             routing=routing,
             routing_result=routing,
             agent_results=agent_results,
-            sources=[],
+            sources=_dedupe_strings(all_sources),
             used_agents=routing.selected_sources,
             latency_ms=round((perf_counter() - started_at) * 1000, 2),
-            retrieved_chunks=[],
+            retrieved_chunks=retrieved_chunks,
         )
-
-    agent_results = _mock_external_agent_results(request.query, selected_sources)
 
     return SearchResponse(
         query=request.query,
@@ -149,3 +148,37 @@ def _mock_answer_for_sources(sources: list[str]) -> str:
         planned = ", ".join(external_sources)
         return f"Router selected {planned}. These sources are planned for a later phase and are mocked for now."
     return "No implemented source was available for this query."
+
+
+def _build_web_search_answer(results: list) -> str:
+    usable_results = [result for result in results if result.source_type == "web_search" and not result.error and result.snippet]
+    failed_results = [result for result in results if result.error]
+
+    if usable_results:
+        snippets = []
+        for result in usable_results[:3]:
+            title = result.title or "Web result"
+            snippet = result.snippet or result.content
+            snippets.append(f"{title}: {snippet}")
+        return "Based on the top web search snippets: " + " ".join(snippets)
+
+    if failed_results:
+        if failed_results[0].error == "No usable web search results after filtering.":
+            return "Web search did not return usable results for this query."
+        return f"Web search was attempted but failed: {failed_results[0].error}"
+
+    return "Web search did not return usable results for this query."
+
+
+def _web_sources(results: list) -> list[str]:
+    return [result.url for result in results if result.source_type == "web_search" and result.url]
+
+
+def _dedupe_strings(values: list[str]) -> list[str]:
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        if value and value not in seen:
+            seen.add(value)
+            deduped.append(value)
+    return deduped

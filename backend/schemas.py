@@ -28,6 +28,12 @@ class AgentResult(BaseModel):
     content: str
     sources: list[str] = Field(default_factory=list)
     confidence: float = Field(..., ge=0.0, le=1.0)
+    title: str | None = None
+    snippet: str | None = None
+    url: str | None = None
+    source_type: str = "mock"
+    score: float | None = None
+    error: str | None = None
 
 
 class RetrievedChunk(BaseModel):

@@ -10,3 +10,4 @@ chromadb==0.5.23
 PyPDF2==3.0.1
 streamlit==1.41.1
 uvicorn[standard]==0.34.0
+duckduckgo-search==8.1.1

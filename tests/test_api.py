@@ -43,6 +43,52 @@ class FakeLocalRAGService:
         }
 
 
+class FakeWebSearchAgent:
+    def __init__(self, should_fail: bool = False, no_usable_results: bool = False) -> None:
+        self.should_fail = should_fail
+        self.no_usable_results = no_usable_results
+
+    def search(self, query: str):
+        from backend.schemas import AgentResult
+
+        if self.no_usable_results:
+            return [
+                AgentResult(
+                    agent_name="web_search",
+                    content="Web search did not return usable results for this query.",
+                    sources=[],
+                    confidence=0.0,
+                    source_type="web_search",
+                    error="No usable web search results after filtering.",
+                )
+            ]
+
+        if self.should_fail:
+            return [
+                AgentResult(
+                    agent_name="web_search",
+                    content="Web search failed.",
+                    sources=[],
+                    confidence=0.0,
+                    source_type="web_search",
+                    error="network unavailable",
+                )
+            ]
+
+        return [
+            AgentResult(
+                agent_name="web_search",
+                title="AI agents headline",
+                snippet="AI agents are being discussed in current technology news.",
+                url="https://example.com/ai-agents",
+                content="AI agents are being discussed in current technology news.",
+                sources=["https://example.com/ai-agents"],
+                confidence=0.65,
+                source_type="web_search",
+            )
+        ]
+
+
 def test_health() -> None:
     response = client.get("/health")
 
@@ -52,6 +98,7 @@ def test_health() -> None:
 
 def test_search_returns_mock_response() -> None:
     routes.local_rag_service = FakeLocalRAGService(has_documents=False)
+    routes.web_search_agent = FakeWebSearchAgent()
     response = client.post("/search", json={"query": "What is the weather today?"})
 
     assert response.status_code == 200
@@ -61,12 +108,13 @@ def test_search_returns_mock_response() -> None:
     assert "weather" in data["routing"]["selected_agents"]
     assert "web_search" in data["routing_result"]["selected_sources"]
     assert data["routing_result"]["fallback_source"] == "web_search"
-    assert data["agent_results"][0]["agent_name"] == "weather"
-    assert data["sources"] == []
+    assert {result["agent_name"] for result in data["agent_results"]} == {"weather", "web_search"}
+    assert data["sources"] == ["https://example.com/ai-agents"]
 
 
 def test_search_uses_local_rag_for_document_query() -> None:
     routes.local_rag_service = FakeLocalRAGService(has_documents=True)
+    routes.web_search_agent = FakeWebSearchAgent()
     response = client.post("/search", json={"query": "Summarize my uploaded notes"})
 
     assert response.status_code == 200
@@ -76,6 +124,46 @@ def test_search_uses_local_rag_for_document_query() -> None:
     assert data["routing_result"]["selected_sources"] == ["local_rag"]
     assert data["sources"] == ["notes.txt chunk 0"]
     assert data["retrieved_chunks"][0]["metadata"]["source_file"] == "notes.txt"
+
+
+def test_search_latest_news_query_uses_web_search() -> None:
+    routes.local_rag_service = FakeLocalRAGService(has_documents=False)
+    routes.web_search_agent = FakeWebSearchAgent()
+
+    response = client.post("/search", json={"query": "Search the latest news about AI agents"})
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["routing_result"]["selected_sources"] == ["web_search"]
+    assert data["agent_results"][0]["agent_name"] == "web_search"
+    assert data["agent_results"][0]["url"] == "https://example.com/ai-agents"
+    assert data["sources"] == ["https://example.com/ai-agents"]
+    assert "top web search snippets" in data["answer"]
+
+
+def test_search_web_search_failure_does_not_crash() -> None:
+    routes.local_rag_service = FakeLocalRAGService(has_documents=False)
+    routes.web_search_agent = FakeWebSearchAgent(should_fail=True)
+
+    response = client.post("/search", json={"query": "latest news about AI agents"})
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["agent_results"][0]["error"] == "network unavailable"
+    assert "Web search was attempted but failed" in data["answer"]
+
+
+def test_search_web_search_no_usable_results_does_not_include_sources() -> None:
+    routes.local_rag_service = FakeLocalRAGService(has_documents=False)
+    routes.web_search_agent = FakeWebSearchAgent(no_usable_results=True)
+
+    response = client.post("/search", json={"query": "latest news about AI agents"})
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["sources"] == []
+    assert data["agent_results"][0]["error"] == "No usable web search results after filtering."
+    assert data["answer"] == "Web search did not return usable results for this query."
 
 
 def test_search_rejects_empty_query() -> None:

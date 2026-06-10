@@ -67,6 +67,27 @@ def chunk_rows(chunks: Any) -> list[dict[str, Any]]:
     return rows
 
 
+def agent_result_rows(agent_results: Any) -> list[dict[str, Any]]:
+    if not isinstance(agent_results, list):
+        return []
+
+    rows = []
+    for result in agent_results:
+        if not isinstance(result, dict):
+            continue
+        rows.append(
+            {
+                "Agent": result.get("agent_name", ""),
+                "Type": result.get("source_type", ""),
+                "Title": result.get("title") or "",
+                "URL": result.get("url") or "",
+                "Confidence": result.get("confidence", ""),
+                "Error": result.get("error") or "",
+            }
+        )
+    return rows
+
+
 def upload_file() -> None:
     uploaded_file = st.session_state.get("uploaded_file")
     if uploaded_file is None:
@@ -131,6 +152,7 @@ def run_search(query: str) -> None:
     selected_sources = routing_result.get("selected_sources", [])
     latency_ms = data.get("latency_ms", frontend_latency_ms)
     retrieved_chunks = data.get("retrieved_chunks", [])
+    agent_results = data.get("agent_results", [])
 
     st.markdown("### Answer")
     st.info(data.get("answer", "No answer returned."))
@@ -181,6 +203,23 @@ def run_search(query: str) -> None:
                 st.divider()
     else:
         st.write("No chunks retrieved.")
+
+    if agent_results:
+        with st.expander("Agent results", expanded=True):
+            rows = agent_result_rows(agent_results)
+            if rows:
+                st.dataframe(rows, use_container_width=True, hide_index=True)
+            for index, result in enumerate(agent_results, start=1):
+                st.markdown(f"**Result {index}: {result.get('agent_name', 'agent')}**")
+                if result.get("title"):
+                    st.write(result["title"])
+                if result.get("snippet"):
+                    st.write(result["snippet"])
+                if result.get("url"):
+                    st.write(result["url"])
+                if result.get("error"):
+                    st.error(result["error"])
+                st.divider()
 
     with st.expander("Raw JSON response", expanded=False):
         st.json(data)

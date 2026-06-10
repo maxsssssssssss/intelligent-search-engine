@@ -2,18 +2,19 @@
 
 Agentic-RAG Intelligent Search Engine scaffold.
 
-Phase 3 includes:
+Phase 4A includes:
 
 - FastAPI backend
 - `/health`, `/search`, and `/upload` endpoints
 - Local RAG indexing and retrieval for PDF, TXT, and Markdown uploads
 - Deterministic Router Agent with confidence, fallback source, and routing reasons
+- Web Search Agent for `web_search` routed queries
 - Mock responses for non-RAG sources
 - Pydantic schemas
 - Streamlit frontend
 - Basic pytest tests
 
-Phase 3 only adds source routing. Later phases will add real web search, weather, finance, maps, navigation, image search, cache, async execution, tracing, and evaluation.
+Phase 4A only adds real web search on top of Local RAG and routing. Later phases will add real weather, finance, maps, navigation, image search, cache, async execution, tracing, and evaluation.
 
 ## Setup
 
@@ -75,7 +76,21 @@ Example queries:
 - `Latest news about electric vehicles` -> `web_search`
 - `Latest weather news according to my uploaded notes` -> `hybrid`
 
-External sources are still mocked in Phase 3. Local RAG remains the only implemented retrieval source.
+Local RAG and Web Search are implemented. Weather, finance, maps, navigation, and image search remain mocked.
+
+## Web Search Agent
+
+The Phase 4A Web Search Agent uses DuckDuckGo search through `duckduckgo-search`. It returns normalized web results with title, snippet, URL, source type, and confidence. Web search answers are deterministic summaries of the top returned snippets; no LLM API calls are used.
+
+Try this query in the frontend:
+
+```text
+Search the latest news about AI agents
+```
+
+Expected routing: `web_search`. The response should include web result URLs in `sources` and detailed web results in `agent_results`.
+
+Weather, finance, maps, navigation, and image search are still planned for later phases and remain mocked.
 
 ## Phase 3.5 Demo Flow
 
