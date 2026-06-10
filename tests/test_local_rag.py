@@ -1,7 +1,7 @@
 from pathlib import Path
 
 from backend.rag.embeddings import HashingEmbeddings
-from backend.rag.local_rag import LocalRAGService
+from backend.rag.local_rag import LocalRAGService, _build_answer, _dedupe_chunks
 
 
 class MemoryVectorStore:
@@ -61,3 +61,50 @@ def test_local_rag_indexes_and_retrieves_text_file(tmp_path: Path) -> None:
     assert "Paris is the capital of France" in search_result["answer"]
     assert search_result["sources"] == ["notes.txt chunk 0"]
     assert search_result["retrieved_chunks"][0]["metadata"]["source_file"] == "notes.txt"
+
+
+def test_build_answer_extracts_relevant_sentences_without_concatenating_everything() -> None:
+    chunks = [
+        {
+            "text": (
+                "The Local RAG pipeline loads uploaded documents. "
+                "It chunks text, generates embeddings, stores vectors, retrieves candidates, and reranks results. "
+                "This unrelated sentence should not dominate the answer."
+            ),
+            "metadata": {"source_file": "demo.txt", "chunk_index": 0},
+            "score": 1.0,
+        }
+    ]
+
+    answer = _build_answer("What does the Local RAG pipeline do?", chunks)
+
+    assert "loads uploaded documents" in answer
+    assert "chunks text" in answer
+    assert len(answer.split(".")) <= 5
+
+
+def test_dedupe_chunks_removes_identical_and_near_identical_text() -> None:
+    chunks = [
+        {
+            "text": "The Local RAG pipeline chunks text and stores vectors.",
+            "metadata": {"source_file": "first.txt", "chunk_index": 0},
+        },
+        {
+            "text": "The Local RAG pipeline chunks text and stores vectors.",
+            "metadata": {"source_file": "second.txt", "chunk_index": 0},
+        },
+        {
+            "text": "The Local RAG pipeline chunks text and stores vector data.",
+            "metadata": {"source_file": "third.txt", "chunk_index": 0},
+        },
+        {
+            "text": "The Router Agent selects sources for a query.",
+            "metadata": {"source_file": "router.txt", "chunk_index": 0},
+        },
+    ]
+
+    deduped = _dedupe_chunks(chunks)
+
+    assert len(deduped) == 2
+    assert deduped[0]["metadata"]["source_file"] == "first.txt"
+    assert deduped[1]["metadata"]["source_file"] == "router.txt"

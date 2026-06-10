@@ -34,6 +34,39 @@ def get_routing_result(data: dict[str, Any]) -> dict[str, Any]:
     return routing if isinstance(routing, dict) else {}
 
 
+def format_list(values: Any) -> str:
+    if isinstance(values, list):
+        return ", ".join(str(value) for value in values) if values else "None"
+    if values:
+        return str(values)
+    return "None"
+
+
+def source_rows(sources: Any) -> list[dict[str, Any]]:
+    if not isinstance(sources, list):
+        return []
+    return [{"Label": source} for source in sources]
+
+
+def chunk_rows(chunks: Any) -> list[dict[str, Any]]:
+    if not isinstance(chunks, list):
+        return []
+
+    rows = []
+    for index, chunk in enumerate(chunks, start=1):
+        metadata = chunk.get("metadata", {}) if isinstance(chunk, dict) else {}
+        rows.append(
+            {
+                "Chunk": index,
+                "Source file": metadata.get("source_file", ""),
+                "Chunk index": metadata.get("chunk_index", ""),
+                "Page": metadata.get("page_number", ""),
+                "Score": chunk.get("score") if isinstance(chunk, dict) else None,
+            }
+        )
+    return rows
+
+
 def upload_file() -> None:
     uploaded_file = st.session_state.get("uploaded_file")
     if uploaded_file is None:
@@ -99,50 +132,58 @@ def run_search(query: str) -> None:
     latency_ms = data.get("latency_ms", frontend_latency_ms)
     retrieved_chunks = data.get("retrieved_chunks", [])
 
-    st.subheader("Answer")
-    st.write(data.get("answer", "No answer returned."))
+    st.markdown("### Answer")
+    st.info(data.get("answer", "No answer returned."))
 
-    col_sources, col_agents, col_latency = st.columns(3)
-    col_sources.metric("Sources", len(sources) if isinstance(sources, list) else 0)
-    col_agents.metric("Used agents", len(used_agents))
+    col_sources, col_agents, col_latency = st.columns([2, 2, 1])
+    col_sources.markdown("**Sources**")
+    col_sources.write(format_list(sources))
+    col_agents.markdown("**Used agents**")
+    col_agents.write(format_list(used_agents))
     col_latency.metric("Latency ms", latency_ms)
 
-    st.subheader("Routing")
-    route_cols = st.columns(3)
-    route_cols[0].metric("Selected sources", len(selected_sources) if isinstance(selected_sources, list) else 0)
+    st.markdown("### Routing")
+    route_cols = st.columns([2, 1, 1])
+    route_cols[0].markdown("**Selected sources**")
+    route_cols[0].write(format_list(selected_sources))
     route_cols[1].metric("Confidence", routing_result.get("confidence", 0.0))
-    route_cols[2].metric("Fallback", routing_result.get("fallback_source", ""))
-    if selected_sources:
-        st.write(", ".join(selected_sources))
-    st.write(routing_result.get("reason", "No routing reason returned."))
-    st.json(routing_result)
+    route_cols[2].markdown("**Fallback**")
+    route_cols[2].write(routing_result.get("fallback_source", "None"))
 
-    st.subheader("Sources")
-    if sources:
-        for source in sources:
-            st.write(source)
+    st.write(f"Reason: {routing_result.get('reason', 'No routing reason returned.')}")
+
+    with st.expander("Routing result", expanded=False):
+        st.json(routing_result)
+
+    st.markdown("### Used Agents")
+    st.write(format_list(used_agents))
+
+    st.markdown("### Sources")
+    rows = source_rows(sources)
+    if rows:
+        st.table(rows)
     else:
         st.write("No sources returned.")
 
-    st.subheader("Used Agents")
-    if used_agents:
-        st.write(", ".join(used_agents))
-    else:
-        st.write("No agents reported.")
-
-    st.subheader("Retrieved Chunks")
+    st.markdown("### Retrieved Chunks")
     if retrieved_chunks:
-        for index, chunk in enumerate(retrieved_chunks, start=1):
-            with st.expander(f"Chunk {index}"):
+        with st.expander("Retrieved chunk details", expanded=True):
+            rows = chunk_rows(retrieved_chunks)
+            if rows:
+                st.dataframe(rows, use_container_width=True, hide_index=True)
+            for index, chunk in enumerate(retrieved_chunks, start=1):
+                metadata = chunk.get("metadata", {})
+                st.markdown(f"**Chunk {index}**")
                 st.write(chunk.get("text", ""))
-                st.json(chunk.get("metadata", {}))
+                st.caption(f"Metadata: `{metadata}`")
                 if chunk.get("score") is not None:
-                    st.caption(f"score: {chunk['score']}")
+                    st.caption(f"Score: {chunk['score']}")
+                st.divider()
     else:
         st.write("No chunks retrieved.")
 
-    st.subheader("Raw JSON Response")
-    st.json(data)
+    with st.expander("Raw JSON response", expanded=False):
+        st.json(data)
 
 
 st.set_page_config(page_title="Intelligent Search Engine", layout="wide")

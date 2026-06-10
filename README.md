@@ -77,6 +77,47 @@ Example queries:
 
 External sources are still mocked in Phase 3. Local RAG remains the only implemented retrieval source.
 
+## Phase 3.5 Demo Flow
+
+Start the backend:
+
+```bash
+python -m uvicorn backend.main:app --reload
+```
+
+Start the frontend:
+
+```bash
+python -m streamlit run frontend/app.py --server.address 127.0.0.1 --server.port 8501
+```
+
+Open `http://127.0.0.1:8501`, upload `examples/sample_rag_test.txt`, and wait for the upload/indexing success response in the sidebar.
+
+Sample questions and expected routing:
+
+1. `What does the uploaded document say about the Local RAG pipeline?`
+   Expected routing: `local_rag`, because the query asks about an uploaded document and Local RAG.
+2. `What agents are included in the system?`
+   Expected routing: fallback to `local_rag` plus `web_search` when documents are indexed, because this is a broad low-confidence question.
+3. `What does the Router Agent do?`
+   Expected routing: fallback to `local_rag` plus `web_search` when documents are indexed, because the uploaded demo file contains the Router Agent description.
+4. `What future improvements are planned?`
+   Expected routing: fallback to `local_rag` plus `web_search` when documents are indexed, because the uploaded demo file lists future improvements.
+5. `What is the weather in New York tomorrow?`
+   Expected routing: `weather`, with a mocked later-phase weather response.
+
+## Reset Local Demo Data
+
+Local demo data is stored under `data/`, which is ignored by git. This directory contains uploaded demo files and ChromaDB vector data. If old uploads or duplicate sources appear in answers or retrieved chunks after uploading the same file multiple times, reset the local demo state:
+
+```powershell
+Remove-Item -Recurse -Force data
+New-Item -ItemType Directory -Force data\uploads
+New-Item -ItemType Directory -Force data\chroma
+```
+
+After resetting, restart the backend and upload `examples/sample_rag_test.txt` again.
+
 ## Test
 
 ```bash

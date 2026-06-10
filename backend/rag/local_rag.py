@@ -1,5 +1,6 @@
 from pathlib import Path
 import logging
+import re
 from time import perf_counter
 
 from fastapi import UploadFile
@@ -112,6 +113,7 @@ class LocalRAGService:
         query_embedding = self.embeddings.embed_query(query)
         candidates = self.vector_store.query(query_embedding, top_k=20)
         retrieved = self.reranker.rerank(query, candidates, top_k=5)
+        retrieved = _dedupe_chunks(retrieved)
 
         return {
             "answer": _build_answer(query, retrieved),
@@ -126,11 +128,60 @@ def _build_answer(query: str, chunks: list[dict]) -> str:
     if not chunks:
         return f"No relevant local document chunks were found for: {query}"
 
-    context = " ".join(chunk["text"] for chunk in chunks[:3])
-    if len(context) > 900:
-        context = f"{context[:900].rstrip()}..."
+    summary_sentences = _select_summary_sentences(query, chunks)
+    if not summary_sentences:
+        return "The uploaded documents were retrieved, but no concise extractive answer could be formed."
+
+    context = " ".join(summary_sentences)
 
     return f"Based on the uploaded documents: {context}"
+
+
+def _select_summary_sentences(query: str, chunks: list[dict], max_sentences: int = 4) -> list[str]:
+    query_terms = _terms(query)
+    fact_terms = {
+        "load",
+        "loaded",
+        "upload",
+        "uploaded",
+        "chunk",
+        "embed",
+        "embedding",
+        "store",
+        "retrieve",
+        "retrieval",
+        "rerank",
+        "source",
+        "metadata",
+        "route",
+        "router",
+        "agent",
+        "future",
+        "improvement",
+    }
+    scored_sentences: list[tuple[float, int, str]] = []
+    seen: set[str] = set()
+
+    for chunk_index, chunk in enumerate(chunks):
+        text = chunk.get("text", "")
+        for sentence in _split_sentences(text):
+            normalized = _normalize_text(sentence)
+            if normalized in seen:
+                continue
+            seen.add(normalized)
+
+            sentence_terms = _terms(sentence)
+            overlap = len(query_terms & sentence_terms)
+            fact_overlap = len(fact_terms & sentence_terms)
+            if overlap == 0 and fact_overlap == 0 and scored_sentences:
+                continue
+
+            score = overlap + (fact_overlap * 0.35) + max(0.0, 1.0 - (chunk_index * 0.1))
+            scored_sentences.append((score, chunk_index, sentence))
+
+    selected = sorted(scored_sentences, key=lambda item: (-item[0], item[1]))[:max_sentences]
+    selected_in_original_order = sorted(selected, key=lambda item: (item[1], _sentence_position(chunks[item[1]].get("text", ""), item[2])))
+    return [sentence for _score, _chunk_index, sentence in selected_in_original_order]
 
 
 def _build_sources(chunks: list[dict]) -> list[str]:
@@ -159,6 +210,64 @@ def _serialize_chunks(chunks: list[dict]) -> list[dict]:
         }
         for chunk in chunks
     ]
+
+
+def _dedupe_chunks(chunks: list[dict], similarity_threshold: float = 0.85) -> list[dict]:
+    unique_chunks: list[dict] = []
+    fingerprints: list[set[str]] = []
+
+    for chunk in chunks:
+        text = chunk.get("text", "")
+        normalized = _normalize_text(text)
+        terms = _terms(normalized)
+        if not normalized:
+            continue
+
+        duplicate = normalized in [_normalize_text(existing.get("text", "")) for existing in unique_chunks]
+        if not duplicate:
+            duplicate = any(_jaccard_similarity(terms, existing_terms) >= similarity_threshold for existing_terms in fingerprints)
+
+        if duplicate:
+            continue
+
+        unique_chunks.append(chunk)
+        fingerprints.append(terms)
+
+    return unique_chunks
+
+
+def _split_sentences(text: str) -> list[str]:
+    sentences = re.split(r"(?<=[.!?])\s+", re.sub(r"\s+", " ", text).strip())
+    return [sentence.strip() for sentence in sentences if sentence.strip()]
+
+
+def _terms(text: str) -> set[str]:
+    return {_simple_stem(term) for term in re.findall(r"\w+", text.lower())}
+
+
+def _normalize_text(text: str) -> str:
+    return " ".join(re.findall(r"\w+", text.lower()))
+
+
+def _jaccard_similarity(left: set[str], right: set[str]) -> float:
+    if not left or not right:
+        return 0.0
+    return len(left & right) / len(left | right)
+
+
+def _sentence_position(text: str, sentence: str) -> int:
+    position = text.find(sentence)
+    return position if position >= 0 else len(text)
+
+
+def _simple_stem(term: str) -> str:
+    if len(term) > 4 and term.endswith("ing"):
+        return term[:-3]
+    if len(term) > 3 and term.endswith("ed"):
+        return term[:-2]
+    if len(term) > 3 and term.endswith("s"):
+        return term[:-1]
+    return term
 
 
 def _latency_ms(started_at: float) -> float:

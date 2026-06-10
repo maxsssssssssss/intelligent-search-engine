@@ -1,0 +1,11 @@
+Intelligent Search Engine Demo Notes
+
+The Intelligent Search Engine is an Agentic-RAG search application. It accepts a user query through a FastAPI backend, routes the query to the best available source, and returns an answer with sources and retrieval details.
+
+The Local RAG pipeline handles uploaded PDF, TXT, and Markdown documents. Uploaded files are saved locally, loaded into text, split into sentence-aware chunks, embedded, indexed in a local vector store, retrieved as top candidates, reranked, and returned with source metadata.
+
+The Router Agent classifies each query into one or more source labels. It can select local_rag, web_search, weather, finance, maps, navigation, image_search, or hybrid. It returns selected sources, a confidence score, a fallback source, a routing reason, a rewritten query, and any required parameters.
+
+The Data Processing Agent is planned as a later-stage component. Its role will be to rank, filter, deduplicate, and aggregate results from multiple agents before answer synthesis.
+
+Future improvements include real web search, weather, finance, maps, navigation, image search, async parallel execution, caching, trace logging, fallback handling, and evaluation scripts.
