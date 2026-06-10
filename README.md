@@ -2,7 +2,7 @@
 
 Agentic-RAG Intelligent Search Engine scaffold.
 
-Phase 4B includes:
+Phase 4C includes:
 
 - FastAPI backend
 - `/health`, `/search`, and `/upload` endpoints
@@ -11,12 +11,14 @@ Phase 4B includes:
 - Web Search Agent for `web_search` routed queries
 - Weather Agent for `weather` routed queries
 - Finance Agent for `finance` routed queries
+- Maps Agent for `maps` routed queries
+- Navigation Agent for `navigation` routed queries
 - Mock responses for non-RAG sources
 - Pydantic schemas
 - Streamlit frontend
 - Basic pytest tests
 
-Phase 4B adds weather and finance agents on top of Local RAG, routing, and web search. Later phases will add real maps, navigation, image search, cache, async execution, tracing, and evaluation.
+Phase 4C adds maps and navigation agents on top of Local RAG, routing, web search, weather, and finance. Later phases will add image search, cache, async execution, tracing, and evaluation.
 
 ## Setup
 
@@ -78,7 +80,7 @@ Example queries:
 - `Latest news about electric vehicles` -> `web_search`
 - `Latest weather news according to my uploaded notes` -> `hybrid`
 
-Local RAG, Web Search, Weather, and Finance are implemented. Maps, navigation, and image search remain mocked.
+Local RAG, Web Search, Weather, Finance, Maps, and Navigation are implemented. Image search remains mocked.
 
 ## Web Search Agent
 
@@ -92,7 +94,7 @@ Search the latest news about AI agents
 
 Expected routing: `web_search`. The response should include web result URLs in `sources` and detailed web results in `agent_results`.
 
-Maps, navigation, and image search are still planned for later phases and remain mocked.
+Image search is still planned for a later phase and remains mocked.
 
 ## Weather Agent
 
@@ -123,6 +125,43 @@ Example queries:
 - `What are Nvidia earnings?`
 
 Supported built-in company mappings include Apple, Tesla, Nvidia, Microsoft, Google/Alphabet, Amazon, and Meta. If `ALPHA_VANTAGE_API_KEY` is missing, the finance agent returns a graceful fallback message instead of crashing.
+
+## Maps Agent
+
+The Phase 4C Maps Agent uses the Google Places Text Search API when `GOOGLE_MAPS_API_KEY` is configured.
+
+Set the key in your local `.env` or shell environment:
+
+```powershell
+$env:GOOGLE_MAPS_API_KEY="your-key-here"
+```
+
+Example queries:
+
+- `Find restaurants near Princeton`
+- `Find coffee shops near Jersey City`
+- `What places are near New York Penn Station?`
+- `Find nearby hospitals in Edison NJ`
+
+If `GOOGLE_MAPS_API_KEY` is missing, the maps agent returns a graceful fallback message instead of crashing.
+
+## Navigation Agent
+
+The Phase 4C Navigation Agent uses OpenRouteService when `OPENROUTESERVICE_API_KEY` is configured.
+
+Set the key in your local `.env` or shell environment:
+
+```powershell
+$env:OPENROUTESERVICE_API_KEY="your-key-here"
+```
+
+Example queries:
+
+- `How do I drive from Princeton to New York?`
+- `What is the distance from Jersey City to Manhattan?`
+- `Give me directions from Edison NJ to Newark Airport`
+
+If `OPENROUTESERVICE_API_KEY` is missing, the navigation agent returns a graceful fallback message instead of crashing.
 
 ## Phase 3.5 Demo Flow
 

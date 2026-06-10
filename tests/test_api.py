@@ -125,6 +125,42 @@ class FakeFinanceAgent:
         ]
 
 
+class FakeMapsAgent:
+    def search(self, query: str):
+        from backend.schemas import AgentResult
+
+        return [
+            AgentResult(
+                agent_name="maps",
+                title="Restaurants near Princeton",
+                snippet="Nassau Grill: 123 Nassau St, Princeton, NJ, rating 4.5.",
+                url="https://www.google.com/maps/search/Nassau%20Grill",
+                content="Nassau Grill: 123 Nassau St, Princeton, NJ, rating 4.5.",
+                sources=["https://www.google.com/maps/search/Nassau%20Grill"],
+                confidence=0.75,
+                source_type="maps",
+            )
+        ]
+
+
+class FakeNavigationAgent:
+    def search(self, query: str):
+        from backend.schemas import AgentResult
+
+        return [
+            AgentResult(
+                agent_name="navigation",
+                title="Route from Princeton to New York",
+                snippet="Driving route from Princeton to New York: about 50.0 miles and 90 minutes.",
+                url="https://openrouteservice.org/",
+                content="Driving route from Princeton to New York: about 50.0 miles and 90 minutes.",
+                sources=["https://openrouteservice.org/"],
+                confidence=0.75,
+                source_type="navigation",
+            )
+        ]
+
+
 def test_health() -> None:
     response = client.get("/health")
 
@@ -206,6 +242,36 @@ def test_search_finance_query_uses_finance_agent() -> None:
     assert data["agent_results"][0]["source_type"] == "finance"
     assert data["sources"] == ["https://www.alphavantage.co/query"]
     assert "Finance:" in data["answer"]
+
+
+def test_search_maps_query_uses_maps_agent() -> None:
+    routes.local_rag_service = FakeLocalRAGService(has_documents=False)
+    routes.maps_agent = FakeMapsAgent()
+
+    response = client.post("/search", json={"query": "Find restaurants near Princeton"})
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["routing_result"]["selected_sources"] == ["maps"]
+    assert data["agent_results"][0]["agent_name"] == "maps"
+    assert data["agent_results"][0]["source_type"] == "maps"
+    assert data["sources"] == ["https://www.google.com/maps/search/Nassau%20Grill"]
+    assert "Maps:" in data["answer"]
+
+
+def test_search_navigation_query_uses_navigation_agent() -> None:
+    routes.local_rag_service = FakeLocalRAGService(has_documents=False)
+    routes.navigation_agent = FakeNavigationAgent()
+
+    response = client.post("/search", json={"query": "How do I drive from Princeton to New York?"})
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["routing_result"]["selected_sources"] == ["navigation"]
+    assert data["agent_results"][0]["agent_name"] == "navigation"
+    assert data["agent_results"][0]["source_type"] == "navigation"
+    assert data["sources"] == ["https://openrouteservice.org/"]
+    assert "Navigation:" in data["answer"]
 
 
 def test_search_web_search_failure_does_not_crash() -> None:

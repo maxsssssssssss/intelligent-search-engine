@@ -32,7 +32,7 @@ def test_navigation_query_routes_to_navigation() -> None:
 
 
 def test_maps_query_routes_to_maps() -> None:
-    result = route_query("Find a nearby restaurant location")
+    result = route_query("Find restaurants near Princeton")
 
     assert result.selected_sources == ["maps"]
     assert result.required_params["location"] is None

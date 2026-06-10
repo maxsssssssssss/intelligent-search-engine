@@ -5,6 +5,8 @@ from fastapi import APIRouter, File, HTTPException, UploadFile
 
 from backend.schemas import SearchRequest, SearchResponse, UploadResponse
 from backend.agents.finance_agent import FinanceAgent
+from backend.agents.maps_agent import MapsAgent
+from backend.agents.navigation_agent import NavigationAgent
 from backend.agents.weather_agent import WeatherAgent
 from backend.agents.web_search_agent import WebSearchAgent
 from backend.rag.local_rag import LocalRAGService
@@ -16,6 +18,8 @@ local_rag_service = LocalRAGService()
 web_search_agent = WebSearchAgent()
 weather_agent = WeatherAgent()
 finance_agent = FinanceAgent()
+maps_agent = MapsAgent()
+navigation_agent = NavigationAgent()
 logger = logging.getLogger(__name__)
 
 
@@ -41,6 +45,8 @@ def search(request: SearchRequest) -> SearchResponse:
     should_use_web_search = "web_search" in selected_sources
     should_use_weather = "weather" in selected_sources
     should_use_finance = "finance" in selected_sources
+    should_use_maps = "maps" in selected_sources
+    should_use_navigation = "navigation" in selected_sources
 
     answer_parts: list[str] = []
     all_sources: list[str] = []
@@ -70,10 +76,22 @@ def search(request: SearchRequest) -> SearchResponse:
         answer_parts.append(_build_agent_answer("Finance", finance_results))
         all_sources.extend(_agent_sources(finance_results))
 
+    if should_use_maps:
+        maps_results = maps_agent.search(request.query)
+        agent_results.extend(maps_results)
+        answer_parts.append(_build_agent_answer("Maps", maps_results))
+        all_sources.extend(_agent_sources(maps_results))
+
+    if should_use_navigation:
+        navigation_results = navigation_agent.search(request.query)
+        agent_results.extend(navigation_results)
+        answer_parts.append(_build_agent_answer("Navigation", navigation_results))
+        all_sources.extend(_agent_sources(navigation_results))
+
     planned_mock_sources = [
         source
         for source in selected_sources
-        if source not in {"local_rag", "web_search", "weather", "finance"} and source in _planned_external_sources()
+        if source not in {"local_rag", "web_search", "weather", "finance", "maps", "navigation"} and source in _planned_external_sources()
     ]
     if planned_mock_sources:
         agent_results.extend(_mock_external_agent_results(request.query, planned_mock_sources))
