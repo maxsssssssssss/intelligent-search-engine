@@ -99,15 +99,25 @@ class LocalRAGService:
     def has_documents(self) -> bool:
         return self.vector_store.has_documents()
 
+    def document_state(self) -> dict:
+        count = _document_count(self.vector_store)
+        return {
+            "indexed_document_count": count,
+            "source_filenames": _source_files(self.vector_store),
+            "persisted_local_store": count > 0,
+        }
+
     def search(self, query: str) -> dict:
         started_at = perf_counter()
+        document_state = self.document_state()
         if not self.has_documents():
             return {
-                "answer": "No local documents have been indexed yet. Upload a PDF, TXT, or Markdown file first.",
+                "answer": "No uploaded documents are currently indexed.",
                 "sources": [],
                 "used_agents": ["local_rag"],
                 "latency_ms": _latency_ms(started_at),
                 "retrieved_chunks": [],
+                "document_state": document_state,
             }
 
         query_embedding = self.embeddings.embed_query(query)
@@ -121,6 +131,7 @@ class LocalRAGService:
             "used_agents": ["local_rag"],
             "latency_ms": _latency_ms(started_at),
             "retrieved_chunks": _serialize_chunks(retrieved),
+            "document_state": document_state,
         }
 
 
@@ -276,3 +287,28 @@ def _latency_ms(started_at: float) -> float:
 
 def _elapsed_ms(started_at: float) -> float:
     return round((perf_counter() - started_at) * 1000, 2)
+
+
+def _document_count(vector_store) -> int:
+    document_count = getattr(vector_store, "document_count", None)
+    if callable(document_count):
+        return int(document_count())
+    records = getattr(vector_store, "records", None)
+    if isinstance(records, list):
+        return len(records)
+    return 1 if vector_store.has_documents() else 0
+
+
+def _source_files(vector_store) -> list[str]:
+    source_files = getattr(vector_store, "source_files", None)
+    if callable(source_files):
+        return source_files()
+    records = getattr(vector_store, "records", None)
+    if isinstance(records, list):
+        files = {
+            str(record.get("metadata", {}).get("source_file"))
+            for record in records
+            if record.get("metadata", {}).get("source_file")
+        }
+        return sorted(files)
+    return []

@@ -1,7 +1,7 @@
 import requests
 
-from backend.agents.synthesis_agent import SynthesisAgent
-from backend.schemas import AgentResult, AgentTrace, RoutingResult
+from backend.agents.synthesis_agent import SynthesisAgent, _system_prompt
+from backend.schemas import AgentResult, AgentTask, AgentTrace, QueryPlan, RoutingResult
 
 
 def routing(*sources: str) -> RoutingResult:
@@ -20,6 +20,7 @@ def synthesize(
     agent_trace=None,
     sources=None,
     used_agents=None,
+    query_plan=None,
 ):
     agent_results = agent_results or []
     retrieved_chunks = retrieved_chunks or []
@@ -37,6 +38,24 @@ def synthesize(
         agent_trace=agent_trace,
         sources=sources,
         used_agents=used_agents,
+        query_plan=query_plan,
+    )
+
+
+def query_plan_for(*agents: str) -> QueryPlan:
+    return QueryPlan(
+        original_query="test query",
+        routing_mode="hybrid" if len(agents) > 1 else "single",
+        agent_tasks=[
+            AgentTask(
+                agent_name=agent,
+                task_query=f"{agent} task",
+                normalized_query=f"{agent} task",
+                priority=index,
+                required=True,
+            )
+            for index, agent in enumerate(agents, start=1)
+        ],
     )
 
 
@@ -205,10 +224,117 @@ def test_deepseek_mode_uses_mocked_llm_output() -> None:
         agent_results=[result("finance", "NVDA latest quote: $208.19.", "NVDA quote", "https://finance.example")],
     )
 
-    assert synthesis.answer == "LLM grounded answer with https://finance.example"
+    assert synthesis.answer.startswith("LLM grounded answer with https://finance.example")
+    assert "**Finance result**" in synthesis.answer
+    assert synthesis.metadata.coverage_guard_applied is True
     assert synthesis.metadata.synthesis_mode == "deepseek"
     assert synthesis.metadata.provider == "deepseek"
     assert calls["auth"] == "Bearer secret-key"
+
+
+def test_deepseek_omitted_finance_gets_coverage_section_appended() -> None:
+    def fake_post(url, headers=None, json=None, timeout=None):
+        return FakeDeepSeekResponse("Here is the latest web news only.")
+
+    synthesis = synthesize(
+        SynthesisAgent(mode="deepseek", api_key="secret-key", http_post=fake_post),
+        agent_results=[
+            result("web_search", "Nvidia announced AI infrastructure partnerships.", "Nvidia news", "https://news.example"),
+            result("finance", "NVDA latest quote: $208.19, change -0.45 (-0.21%).", "NVDA stock quote", "https://finance.example"),
+        ],
+    )
+
+    assert synthesis.metadata.coverage_guard_applied is True
+    assert synthesis.metadata.omitted_agents == ["web_search", "finance"]
+    assert synthesis.metadata.appended_agents == ["web_search", "finance"]
+    assert "**Coverage guard additions**" in synthesis.answer
+    assert "**Web search findings**" in synthesis.answer
+    assert "**Finance result**" in synthesis.answer
+    assert "NVDA latest quote" in synthesis.answer
+
+
+def test_deepseek_omitted_weather_maps_navigation_get_appended() -> None:
+    def fake_post(url, headers=None, json=None, timeout=None):
+        return FakeDeepSeekResponse("The answer only discusses web updates.")
+
+    synthesis = synthesize(
+        SynthesisAgent(mode="deepseek", api_key="secret-key", http_post=fake_post),
+        agent_results=[
+            result("weather", "Forecast for New York: high 75F and rain possible.", "Weather", "https://weather.example"),
+            result("maps", "Nassau Grill: 123 Nassau St, rating 4.5.", "Restaurants", "https://maps.example"),
+            result("navigation", "Driving route from Edison to Princeton: 35 miles and 50 minutes.", "Route", "https://route.example"),
+        ],
+    )
+
+    assert synthesis.metadata.coverage_guard_applied is True
+    assert synthesis.metadata.omitted_agents == ["weather", "maps", "navigation"]
+    assert "**Weather result**" in synthesis.answer
+    assert "**Maps result**" in synthesis.answer
+    assert "**Navigation result**" in synthesis.answer
+
+
+def test_deepseek_task_based_guard_appends_successes_and_unavailable_sources() -> None:
+    def fake_post(url, headers=None, json=None, timeout=None):
+        return FakeDeepSeekResponse(
+            "Uploaded document findings: The document discusses the Local RAG pipeline.\n\n"
+            "Web search findings: Recent articles discuss AI agents."
+        )
+
+    synthesis = synthesize(
+        SynthesisAgent(mode="deepseek", api_key="secret-key", http_post=fake_post),
+        retrieved_chunks=[
+            {
+                "text": "The uploaded document says the system includes Local RAG and a Router Agent.",
+                "metadata": {"source_file": "demo.txt", "chunk_index": 0},
+            }
+        ],
+        agent_results=[
+            result("web_search", "AI agents are appearing in recent enterprise software news.", "AI agents news", "https://news.example"),
+            result("finance", "NVDA latest quote: $200.42, change -7.7700 (-3.7322%).", "NVDA stock quote", "https://www.alphavantage.co/query"),
+            result("navigation", "Driving route from Edison, NJ, USA to Princeton, NJ, USA: about 22.0 miles and 29 minutes.", "Route", "https://www.geoapify.com/routing-api/"),
+        ],
+        agent_trace=[
+            AgentTrace(agent_name="local_rag", status="success", latency_ms=1.0, result_count=1),
+            AgentTrace(agent_name="web_search", status="success", latency_ms=1.0, result_count=1),
+            AgentTrace(agent_name="finance", status="success", latency_ms=1.0, result_count=1),
+            AgentTrace(agent_name="maps", status="timeout", latency_ms=10000.0, result_count=1, error="timeout"),
+            AgentTrace(agent_name="navigation", status="success", latency_ms=1.0, result_count=1),
+        ],
+        used_agents=["local_rag", "web_search", "finance", "maps", "navigation"],
+        query_plan=query_plan_for("local_rag", "web_search", "finance", "maps", "navigation"),
+    )
+
+    assert "NVDA latest quote: $200.42" in synthesis.answer
+    assert "Driving route from Edison, NJ, USA to Princeton, NJ, USA" in synthesis.answer
+    assert "Maps lookup timed out" in synthesis.answer
+    assert synthesis.metadata.coverage_guard_applied is True
+    assert synthesis.metadata.omitted_agents == ["finance", "maps", "navigation"]
+    assert synthesis.metadata.appended_agents == ["finance", "maps", "navigation"]
+
+
+def test_deepseek_omitted_unavailable_weather_gets_appended() -> None:
+    def fake_post(url, headers=None, json=None, timeout=None):
+        return FakeDeepSeekResponse("The answer discusses only the document.")
+
+    synthesis = synthesize(
+        SynthesisAgent(mode="deepseek", api_key="secret-key", http_post=fake_post),
+        agent_trace=[
+            AgentTrace(
+                agent_name="weather",
+                status="unavailable",
+                latency_ms=1.0,
+                result_count=1,
+                error="weather service failed",
+            )
+        ],
+        used_agents=["weather"],
+        query_plan=query_plan_for("weather"),
+    )
+
+    assert "**Unavailable sources**" in synthesis.answer
+    assert "Weather was unavailable: weather service failed." in synthesis.answer
+    assert synthesis.metadata.coverage_guard_applied is True
+    assert synthesis.metadata.omitted_agents == ["weather"]
 
 
 def test_deepseek_error_falls_back_without_exposing_key() -> None:
@@ -237,3 +363,13 @@ def test_deepseek_timeout_falls_back_to_deterministic() -> None:
 
     assert synthesis.metadata.fallback_used is True
     assert "**Weather result**" in synthesis.answer
+
+
+def test_deepseek_prompt_emphasizes_source_grounding() -> None:
+    prompt = _system_prompt()
+
+    assert "Do not invent facts" in prompt
+    assert "infer unsupported entities" in prompt
+    assert "Do not claim web results exist if web search failed" in prompt
+    assert "You must answer every requested sub-question" in prompt
+    assert "Do not omit finance, weather, maps, navigation" in prompt

@@ -6,7 +6,7 @@ from typing import Any
 
 import requests
 
-from backend.schemas import AgentResult, AgentTrace, RoutingResult, SynthesisMetadata
+from backend.schemas import AgentResult, AgentTrace, QueryPlan, RoutingResult, SynthesisMetadata
 
 
 @dataclass(frozen=True)
@@ -41,6 +41,7 @@ class SynthesisAgent:
         agent_trace: list[AgentTrace],
         sources: list[str],
         used_agents: list[str],
+        query_plan: QueryPlan | None = None,
     ) -> SynthesisResult:
         deterministic = self._deterministic_synthesis(
             original_query=original_query,
@@ -51,6 +52,7 @@ class SynthesisAgent:
             sources=sources,
             used_agents=used_agents,
             fallback_used=False,
+            query_plan=query_plan,
         )
         if self.mode != "deepseek":
             return deterministic
@@ -72,6 +74,7 @@ class SynthesisAgent:
                 agent_results=agent_results,
                 agent_trace=agent_trace,
                 sources=sources,
+                query_plan=query_plan,
             )
         except Exception as exc:
             safe_error = _safe_error(exc)
@@ -90,8 +93,17 @@ class SynthesisAgent:
             })
             return SynthesisResult(answer=deterministic.answer, metadata=metadata)
 
-        return SynthesisResult(
+        guarded_answer, omitted_agents, appended_agents = _apply_coverage_guard(
             answer=llm_answer.strip(),
+            retrieved_chunks=retrieved_chunks,
+            agent_results=agent_results,
+            agent_trace=agent_trace,
+            used_agents=used_agents,
+            query_plan=query_plan,
+        )
+
+        return SynthesisResult(
+            answer=guarded_answer,
             metadata=SynthesisMetadata(
                 synthesis_mode="deepseek",
                 provider="deepseek",
@@ -99,6 +111,9 @@ class SynthesisAgent:
                 used_sources_count=len(sources),
                 fallback_used=False,
                 warnings=_trace_warnings(agent_trace, agent_results),
+                coverage_guard_applied=bool(appended_agents),
+                omitted_agents=omitted_agents,
+                appended_agents=appended_agents,
             ),
         )
 
@@ -112,6 +127,7 @@ class SynthesisAgent:
         sources: list[str],
         used_agents: list[str],
         fallback_used: bool,
+        query_plan: QueryPlan | None = None,
     ) -> SynthesisResult:
         sections: list[str] = []
         warnings = _trace_warnings(agent_trace, agent_results)
@@ -158,6 +174,7 @@ class SynthesisAgent:
         agent_results: list[AgentResult],
         agent_trace: list[AgentTrace],
         sources: list[str],
+        query_plan: QueryPlan | None = None,
     ) -> str:
         payload = _evidence_payload(
             original_query=original_query,
@@ -166,6 +183,7 @@ class SynthesisAgent:
             agent_results=agent_results,
             agent_trace=agent_trace,
             sources=sources,
+            query_plan=query_plan,
         )
         response = self.http_post(
             f"{self.base_url}/chat/completions",
@@ -196,8 +214,16 @@ class SynthesisAgent:
 def _system_prompt() -> str:
     return (
         "You are a source-grounded synthesis agent. Answer only using the provided evidence. "
-        "Do not invent facts. If evidence is missing, say it is unavailable. Keep the answer concise and useful. "
-        "Cite source labels or URLs inline when available. Separate uploaded document facts from live API/tool facts."
+        "You must answer every requested sub-question. "
+        "You must include every successful source in agent_results and local_rag_chunks. "
+        "Do not omit finance, weather, maps, navigation, web search, or uploaded document results when they are present. "
+        "If a source failed, timed out, was skipped, or is unavailable, mention it under unavailable sources. "
+        "Do not invent facts, infer unsupported entities, or use speculative phrases like 'likely' unless the evidence says so. "
+        "If evidence is missing, say it is unavailable. Keep the answer concise and useful. "
+        "Cite source labels or URLs inline when available. Separate uploaded document facts from live API/tool facts. "
+        "Use query_plan only to understand task intent, not as factual evidence. "
+        "Do not claim web results exist if web search failed. Do not overstate 'latest' unless web/API evidence supports it. "
+        "Never fill in missing live weather, finance, maps, navigation, or web data."
     )
 
 
@@ -208,10 +234,12 @@ def _evidence_payload(
     agent_results: list[AgentResult],
     agent_trace: list[AgentTrace],
     sources: list[str],
+    query_plan: QueryPlan | None = None,
 ) -> dict[str, Any]:
     return {
         "original_query": original_query,
         "routing_result": routing_result.model_dump(mode="json"),
+        "query_plan": query_plan.model_dump(mode="json") if query_plan else None,
         "local_rag_chunks": [
             {
                 "label": _chunk_label(chunk, index),
@@ -267,7 +295,7 @@ def _agent_section(agent_results: list[AgentResult], source_type: str, label: st
 def _unavailable_section(agent_trace: list[AgentTrace], agent_results: list[AgentResult]) -> str | None:
     messages: list[str] = []
     for trace in agent_trace:
-        if trace.status in {"error", "timeout", "skipped"}:
+        if trace.status in {"error", "timeout", "skipped", "unavailable"}:
             reason = trace.error or trace.status
             messages.append(f"- {_label(trace.agent_name)} was unavailable: {reason}.")
 
@@ -282,10 +310,296 @@ def _unavailable_section(agent_trace: list[AgentTrace], agent_results: list[Agen
     return "**Unavailable sources**\n" + "\n".join(messages)
 
 
+def _apply_coverage_guard(
+    answer: str,
+    retrieved_chunks: list[Any],
+    agent_results: list[AgentResult],
+    agent_trace: list[AgentTrace],
+    used_agents: list[str],
+    query_plan: QueryPlan | None = None,
+) -> tuple[str, list[str], list[str]]:
+    required_agents = _coverage_required_agents(agent_trace, used_agents, query_plan)
+    trace_by_agent = _trace_by_agent(agent_trace)
+    omitted_agents: list[str] = []
+    appended_agents: list[str] = []
+    sections: list[str] = []
+
+    for agent_name in required_agents:
+        trace = trace_by_agent.get(agent_name)
+        status = _coverage_status(agent_name, trace, agent_results, retrieved_chunks)
+        section = _coverage_section(
+            agent_name=agent_name,
+            status=status,
+            trace=trace,
+            retrieved_chunks=retrieved_chunks,
+            agent_results=agent_results,
+        )
+        if not section:
+            continue
+        if _answer_covers_agent(answer, agent_name, status, section, agent_results, retrieved_chunks):
+            continue
+        omitted_agents.append(agent_name)
+        appended_agents.append(agent_name)
+        sections.append(section)
+
+    if not sections:
+        return answer, [], []
+
+    guarded_answer = answer.rstrip() + "\n\n**Coverage guard additions**\n" + "\n\n".join(sections)
+    return guarded_answer, omitted_agents, appended_agents
+
+
+def _coverage_required_agents(
+    agent_trace: list[AgentTrace],
+    used_agents: list[str],
+    query_plan: QueryPlan | None,
+) -> list[str]:
+    if query_plan:
+        candidates = [task.agent_name for task in query_plan.agent_tasks if task.required]
+    else:
+        candidates = []
+        candidates.extend(used_agents)
+        candidates.extend(trace.agent_name for trace in agent_trace)
+
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for agent_name in candidates:
+        if agent_name in seen or agent_name == "image_search":
+            continue
+        seen.add(agent_name)
+        ordered.append(agent_name)
+    return ordered
+
+
+def _coverage_status(
+    agent_name: str,
+    trace: AgentTrace | None,
+    agent_results: list[AgentResult],
+    retrieved_chunks: list[Any],
+) -> str:
+    if trace and trace.status:
+        return trace.status
+    if agent_name == "local_rag":
+        return "success" if retrieved_chunks else "unavailable"
+    results = _matching_results(agent_results, agent_name)
+    if results and all(result.error for result in results):
+        return "unavailable"
+    if any(_result_has_usable_content(result) for result in results):
+        return "success"
+    return "unavailable"
+
+
+def _coverage_section(
+    agent_name: str,
+    status: str,
+    trace: AgentTrace | None,
+    retrieved_chunks: list[Any],
+    agent_results: list[AgentResult],
+) -> str | None:
+    if status in {"timeout", "unavailable", "error", "skipped"}:
+        return _unavailable_agent_section(agent_name, trace, agent_results)
+
+    if agent_name == "local_rag":
+        return _local_rag_section(retrieved_chunks)
+    labels = {
+        "web_search": "Web search findings",
+        "finance": "Finance result",
+        "weather": "Weather result",
+        "maps": "Maps result",
+        "navigation": "Navigation result",
+    }
+    label = labels.get(agent_name)
+    if not label:
+        return None
+    return _agent_section(agent_results, agent_name, label)
+
+
+def _unavailable_agent_section(
+    agent_name: str,
+    trace: AgentTrace | None,
+    agent_results: list[AgentResult],
+) -> str:
+    reason = trace.error if trace and trace.error else None
+    if not reason and trace and trace.failure_reason:
+        reason = trace.failure_reason
+    if not reason:
+        for result in _matching_results(agent_results, agent_name):
+            if result.error:
+                reason = result.error
+                break
+    if not reason:
+        reason = trace.status if trace and trace.status else "unavailable"
+
+    if trace and trace.status == "timeout":
+        message = f"{_label(agent_name)} lookup timed out, so results are unavailable."
+    else:
+        message = f"{_label(agent_name)} was unavailable: {reason}."
+    return f"**Unavailable sources**\n- {message}"
+
+
+def _answer_covers_agent(
+    answer: str,
+    agent_name: str,
+    status: str,
+    section: str,
+    agent_results: list[AgentResult],
+    retrieved_chunks: list[Any],
+) -> bool:
+    if status in {"timeout", "unavailable", "error", "skipped"}:
+        return _answer_covers_unavailable(answer, agent_name)
+    if agent_name == "local_rag":
+        return _answer_covers_local_rag(answer, retrieved_chunks)
+    if agent_name == "finance":
+        return _answer_covers_finance(answer, _matching_results(agent_results, agent_name))
+    if agent_name == "navigation":
+        return _answer_covers_navigation(answer, _matching_results(agent_results, agent_name))
+    if agent_name == "weather":
+        return _answer_covers_weather(answer, _matching_results(agent_results, agent_name))
+    if agent_name == "maps":
+        return _answer_covers_maps(answer, _matching_results(agent_results, agent_name))
+    if agent_name == "web_search":
+        return _answer_covers_web_search(answer, _matching_results(agent_results, agent_name))
+    return _answer_has_evidence_overlap(answer, section)
+
+
+def _answer_covers_unavailable(answer: str, agent_name: str) -> bool:
+    lowered = answer.lower()
+    agent_terms = {
+        "local_rag": {"document", "uploaded", "local rag"},
+        "web_search": {"web", "search", "news"},
+        "finance": {"finance", "stock", "quote", "price"},
+        "weather": {"weather", "forecast", "temperature"},
+        "maps": {"maps", "restaurant", "places", "nearby"},
+        "navigation": {"navigation", "route", "directions", "distance"},
+    }.get(agent_name, {agent_name})
+    unavailable_terms = {"unavailable", "timed out", "timeout", "failed", "skipped", "not available"}
+    return any(term in lowered for term in agent_terms) and any(term in lowered for term in unavailable_terms)
+
+
+def _answer_covers_local_rag(answer: str, retrieved_chunks: list[Any]) -> bool:
+    lowered = answer.lower()
+    if not any(term in lowered for term in {"uploaded document", "local document", "document findings", "local rag"}):
+        return False
+    return _answer_has_evidence_overlap(answer, " ".join(_chunk_text(chunk) for chunk in retrieved_chunks[:2]))
+
+
+def _answer_covers_finance(answer: str, results: list[AgentResult]) -> bool:
+    lowered = answer.lower()
+    text = _combined_result_text(results)
+    ticker = _extract_upper_token(text)
+    price = _extract_money_value(text)
+    if ticker and ticker.lower() not in lowered:
+        return False
+    if price and price.lower() not in lowered:
+        return False
+    return any(term in lowered for term in {"stock", "quote", "price", "change", "finance"})
+
+
+def _answer_covers_navigation(answer: str, results: list[AgentResult]) -> bool:
+    lowered = answer.lower()
+    if not any(term in lowered for term in {"route", "directions", "distance", "duration", "drive", "driving"}):
+        return False
+    text = _combined_result_text(results).lower()
+    route_places = [term for term in {"edison", "princeton", "new york", "manhattan", "newark"} if term in text]
+    return not route_places or any(place in lowered for place in route_places)
+
+
+def _answer_covers_weather(answer: str, results: list[AgentResult]) -> bool:
+    lowered = answer.lower()
+    if not any(term in lowered for term in {"weather", "forecast", "temperature", "rain", "precipitation"}):
+        return False
+    text = _combined_result_text(results).lower()
+    places = [term for term in {"new york", "princeton", "jersey city", "edison"} if term in text]
+    return not places or any(place in lowered for place in places)
+
+
+def _answer_covers_maps(answer: str, results: list[AgentResult]) -> bool:
+    lowered = answer.lower()
+    if not any(term in lowered for term in {"restaurant", "restaurants", "places", "maps", "nearby", "coffee", "hospital"}):
+        return False
+    return _answer_has_evidence_overlap(answer, _combined_result_text(results))
+
+
+def _answer_covers_web_search(answer: str, results: list[AgentResult]) -> bool:
+    lowered = answer.lower()
+    if not any(term in lowered for term in {"web", "news", "article", "source", "search", "latest"}):
+        return False
+    return _answer_has_evidence_overlap(answer, _combined_result_text(results), minimum_overlap=2)
+
+
+def _answer_has_evidence_overlap(answer: str, evidence: str, minimum_overlap: int = 3) -> bool:
+    answer_terms = _coverage_terms(answer)
+    evidence_terms = _coverage_terms(evidence)
+    if not evidence_terms:
+        return False
+    return len(answer_terms & evidence_terms) >= min(minimum_overlap, len(evidence_terms))
+
+
+def _matching_results(agent_results: list[AgentResult], agent_name: str) -> list[AgentResult]:
+    return [
+        result
+        for result in agent_results
+        if result.source_type == agent_name or result.agent_name == agent_name
+    ]
+
+
+def _result_has_usable_content(result: AgentResult) -> bool:
+    return not result.error and bool((result.snippet or result.content or result.title or "").strip())
+
+
+def _combined_result_text(results: list[AgentResult]) -> str:
+    return " ".join(
+        part
+        for result in results
+        for part in (result.title, result.snippet, result.content)
+        if part
+    )
+
+
+def _trace_by_agent(agent_trace: list[AgentTrace]) -> dict[str, AgentTrace]:
+    return {trace.agent_name: trace for trace in agent_trace}
+
+
+def _extract_upper_token(text: str) -> str | None:
+    match = re.search(r"\b[A-Z]{2,5}\b", text)
+    return match.group(0) if match else None
+
+
+def _extract_money_value(text: str) -> str | None:
+    match = re.search(r"\$\d+(?:\.\d+)?", text)
+    return match.group(0) if match else None
+
+
+def _coverage_terms(text: str) -> set[str]:
+    stopwords = {
+        "the",
+        "and",
+        "for",
+        "with",
+        "from",
+        "that",
+        "this",
+        "about",
+        "source",
+        "sources",
+        "result",
+        "results",
+        "finding",
+        "findings",
+        "latest",
+        "news",
+    }
+    return {
+        term
+        for term in re.findall(r"[a-zA-Z0-9]+", text.lower())
+        if len(term) > 2 and term not in stopwords
+    }
+
+
 def _trace_warnings(agent_trace: list[AgentTrace], agent_results: list[AgentResult]) -> list[str]:
     warnings = []
     for trace in agent_trace:
-        if trace.status in {"error", "timeout", "skipped"}:
+        if trace.status in {"error", "timeout", "skipped", "unavailable"}:
             warnings.append(f"{trace.agent_name}: {trace.status}")
     for result in agent_results:
         if result.error:

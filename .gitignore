@@ -9,3 +9,4 @@ streamlit*.log
 uvicorn*.log
 logs/
 data/
+eval/results/

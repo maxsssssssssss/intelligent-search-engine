@@ -24,6 +24,13 @@ class FakeLocalRAGService:
     def has_documents(self) -> bool:
         return self._has_documents
 
+    def document_state(self) -> dict:
+        return {
+            "indexed_document_count": 1 if self._has_documents else 0,
+            "source_filenames": ["notes.txt"] if self._has_documents else [],
+            "persisted_local_store": self._has_documents,
+        }
+
     def search(self, query: str) -> dict:
         return {
             "answer": f"Fake local answer for {query}",
@@ -42,6 +49,7 @@ class FakeLocalRAGService:
                     "score": 1.0,
                 }
             ],
+            "document_state": self.document_state(),
         }
 
     async def index_upload(self, upload_file) -> dict:
@@ -57,10 +65,12 @@ class FakeWebSearchAgent:
     def __init__(self, should_fail: bool = False, no_usable_results: bool = False) -> None:
         self.should_fail = should_fail
         self.no_usable_results = no_usable_results
+        self.last_query = None
 
     def search(self, query: str):
         from backend.schemas import AgentResult
 
+        self.last_query = query
         if self.no_usable_results:
             return [
                 AgentResult(
@@ -127,9 +137,13 @@ class RaisingWebSearchAgent:
 
 
 class FakeWeatherAgent:
+    def __init__(self) -> None:
+        self.last_query = None
+
     def search(self, query: str):
         from backend.schemas import AgentResult
 
+        self.last_query = query
         return [
             AgentResult(
                 agent_name="weather",
@@ -145,9 +159,13 @@ class FakeWeatherAgent:
 
 
 class FakeFinanceAgent:
+    def __init__(self) -> None:
+        self.last_query = None
+
     def search(self, query: str):
         from backend.schemas import AgentResult
 
+        self.last_query = query
         return [
             AgentResult(
                 agent_name="finance",
@@ -181,9 +199,13 @@ class FakeMapsAgent:
 
 
 class FakeNavigationAgent:
+    def __init__(self) -> None:
+        self.last_query = None
+
     def search(self, query: str):
         from backend.schemas import AgentResult
 
+        self.last_query = query
         return [
             AgentResult(
                 agent_name="navigation",
@@ -258,7 +280,33 @@ def test_search_uses_local_rag_for_document_query() -> None:
     assert data["retrieved_chunks"][0]["metadata"]["source_file"] == "notes.txt"
     assert data["agent_trace"][0]["agent_name"] == "local_rag"
     assert data["agent_trace"][0]["status"] == "success"
+    assert data["agent_trace"][0]["indexed_document_count"] == 1
+    assert data["agent_trace"][0]["source_filenames"] == ["notes.txt"]
+    assert data["agent_trace"][0]["persisted_local_store"] is True
     assert data["synthesis_metadata"]["synthesis_mode"] == "deterministic"
+
+
+def test_local_rag_selected_with_no_indexed_documents_is_skipped_with_state() -> None:
+    routes.local_rag_service = FakeLocalRAGService(has_documents=False)
+
+    response = client.post(
+        "/search",
+        json={
+            "query": "According to the uploaded document, what does it say?",
+            "indexed_documents_available": True,
+        },
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    trace = data["agent_trace"][0]
+    assert trace["agent_name"] == "local_rag"
+    assert trace["status"] == "skipped"
+    assert trace["error"] == "No uploaded documents are currently indexed."
+    assert trace["indexed_document_count"] == 0
+    assert trace["source_filenames"] == []
+    assert trace["persisted_local_store"] is False
+    assert "No uploaded documents are currently indexed." in data["answer"]
 
 
 def test_search_latest_news_query_uses_web_search() -> None:
@@ -278,7 +326,8 @@ def test_search_latest_news_query_uses_web_search() -> None:
 
 def test_search_weather_query_uses_weather_agent() -> None:
     routes.local_rag_service = FakeLocalRAGService(has_documents=False)
-    routes.weather_agent = FakeWeatherAgent()
+    weather_agent = FakeWeatherAgent()
+    routes.weather_agent = weather_agent
 
     response = client.post("/search", json={"query": "What is the weather in New York tomorrow?"})
 
@@ -289,6 +338,7 @@ def test_search_weather_query_uses_weather_agent() -> None:
     assert data["agent_results"][0]["source_type"] == "weather"
     assert data["sources"] == ["https://api.open-meteo.com/v1/forecast"]
     assert "**Weather result**" in data["answer"]
+    assert weather_agent.last_query == "weather in New York City, NY, USA tomorrow"
 
 
 def test_search_finance_query_uses_finance_agent() -> None:
@@ -323,7 +373,8 @@ def test_search_maps_query_uses_maps_agent() -> None:
 
 def test_search_navigation_query_uses_navigation_agent() -> None:
     routes.local_rag_service = FakeLocalRAGService(has_documents=False)
-    routes.navigation_agent = FakeNavigationAgent()
+    navigation_agent = FakeNavigationAgent()
+    routes.navigation_agent = navigation_agent
 
     response = client.post("/search", json={"query": "How do I drive from Princeton to New York?"})
 
@@ -334,6 +385,7 @@ def test_search_navigation_query_uses_navigation_agent() -> None:
     assert data["agent_results"][0]["source_type"] == "navigation"
     assert data["sources"] == ["https://www.geoapify.com/routing-api/"]
     assert "**Navigation result**" in data["answer"]
+    assert navigation_agent.last_query == "directions from Princeton, NJ, USA to New York City, NY, USA"
 
 
 def test_search_web_search_failure_does_not_crash() -> None:
@@ -347,7 +399,7 @@ def test_search_web_search_failure_does_not_crash() -> None:
     assert data["agent_results"][0]["error"] == "network unavailable"
     assert "**Unavailable sources**" in data["answer"]
     assert "network unavailable" in data["answer"]
-    assert data["agent_trace"][0]["status"] == "success"
+    assert data["agent_trace"][0]["status"] == "unavailable"
 
 
 def test_search_web_search_no_usable_results_does_not_include_sources() -> None:
@@ -379,6 +431,30 @@ def test_search_response_includes_agent_trace() -> None:
     assert data["agent_trace"][0]["error"] is None
     assert data["agent_trace"][0]["cache_hit"] is False
     assert data["agent_trace"][0]["latency_ms"] >= 0
+    assert data["agent_trace"][0]["normalized_query"] == "AAPL stock price"
+    assert data["agent_trace"][0]["parameters"]["ticker"] == "AAPL"
+
+
+def test_search_response_includes_query_plan_and_uses_normalized_queries() -> None:
+    routes.local_rag_service = FakeLocalRAGService(has_documents=False)
+    web_agent = FakeWebSearchAgent()
+    finance_agent = FakeFinanceAgent()
+    routes.web_search_agent = web_agent
+    routes.finance_agent = finance_agent
+
+    response = client.post(
+        "/search",
+        json={"query": "Search the latest news about Nvidia and tell me Nvidia's current stock price."},
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    tasks = {task["agent_name"]: task for task in data["query_plan"]["agent_tasks"]}
+
+    assert tasks["web_search"]["normalized_query"] == "latest news Nvidia"
+    assert tasks["finance"]["parameters"]["ticker"] == "NVDA"
+    assert web_agent.last_query == "latest news Nvidia"
+    assert finance_agent.last_query == "NVDA stock price"
 
 
 def test_repeated_web_search_query_uses_cache_on_second_call() -> None:

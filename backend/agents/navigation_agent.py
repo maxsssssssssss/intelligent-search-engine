@@ -7,6 +7,7 @@ from typing import Any
 import requests
 
 from backend.schemas import AgentResult
+from backend.services.location_resolver import ResolvedLocation, normalize_location_name, resolve_location
 
 
 logger = logging.getLogger(__name__)
@@ -19,6 +20,23 @@ GEOAPIFY_ROUTING_SOURCE_URL = "https://www.geoapify.com/routing-api/"
 ORS_GEOCODE_URL = "https://api.openrouteservice.org/geocode/search"
 ORS_DIRECTIONS_URL = "https://api.openrouteservice.org/v2/directions/driving-car"
 OPENROUTESERVICE_URL = "https://openrouteservice.org/"
+KNOWN_ROUTE_LOCATIONS = {
+    "princeton": "Princeton, NJ, USA",
+    "new york": "New York City, NY, USA",
+    "nyc": "New York City, NY, USA",
+    "new york city": "New York City, NY, USA",
+    "manhattan": "Manhattan, New York, NY, USA",
+    "jersey city": "Jersey City, NJ, USA",
+    "edison": "Edison, NJ, USA",
+    "edison nj": "Edison, NJ, USA",
+    "newark airport": "Newark Liberty International Airport, NJ, USA",
+}
+KNOWN_LOCAL_ROUTE_MAX_MILES = {
+    frozenset({"Princeton, NJ, USA", "New York City, NY, USA"}): 90,
+    frozenset({"Edison, NJ, USA", "Princeton, NJ, USA"}): 60,
+    frozenset({"Jersey City, NJ, USA", "Manhattan, New York, NY, USA"}): 30,
+    frozenset({"Edison, NJ, USA", "Newark Liberty International Airport, NJ, USA"}): 45,
+}
 
 
 class NavigationAgent:
@@ -44,22 +62,63 @@ class NavigationAgent:
         origin, destination = extract_route(query)
         if not origin or not destination:
             return [_error_result("Could not determine route origin and destination from the query.")]
+        normalized_origin = normalize_route_location(origin)
+        normalized_destination = normalize_route_location(destination)
+        resolved_origin = resolve_location(normalized_origin)
+        resolved_destination = resolve_location(normalized_destination)
+        used_resolver = bool(resolved_origin and resolved_destination)
 
         try:
             if self.api_key:
-                origin_coords = self._geoapify_geocode(origin)
-                destination_coords = self._geoapify_geocode(destination)
+                origin_coords = _lat_lon_from_resolved(resolved_origin) if resolved_origin else self._geoapify_geocode(normalized_origin)
+                destination_coords = _lat_lon_from_resolved(resolved_destination) if resolved_destination else self._geoapify_geocode(normalized_destination)
                 route = self._geoapify_directions(origin_coords, destination_coords)
-                return [self._normalize_geoapify_route(origin, destination, route)]
+                return [
+                    self._normalize_geoapify_route(
+                        normalized_origin,
+                        normalized_destination,
+                        route,
+                        resolved_origin=resolved_origin,
+                        resolved_destination=resolved_destination,
+                        used_coordinate_resolver=used_resolver,
+                    )
+                ]
             if self.legacy_api_key:
-                origin_coords = self._ors_geocode(origin)
-                destination_coords = self._ors_geocode(destination)
+                origin_coords = _lon_lat_from_resolved(resolved_origin) if resolved_origin else self._ors_geocode(normalized_origin)
+                destination_coords = _lon_lat_from_resolved(resolved_destination) if resolved_destination else self._ors_geocode(normalized_destination)
                 route = self._ors_directions(origin_coords, destination_coords)
-                return [self._normalize_ors_route(origin, destination, route)]
-            return [_error_result("Geoapify API key is not configured. Set GEOAPIFY_API_KEY to enable navigation lookups.")]
+                return [
+                    self._normalize_ors_route(
+                        normalized_origin,
+                        normalized_destination,
+                        route,
+                        resolved_origin=resolved_origin,
+                        resolved_destination=resolved_destination,
+                        used_coordinate_resolver=used_resolver,
+                    )
+                ]
+            return [_error_result("Geoapify API key is not configured. Set GEOAPIFY_API_KEY to enable navigation lookups.", origin=normalized_origin, destination=normalized_destination, used_coordinate_resolver=used_resolver)]
         except Exception as exc:
             logger.warning("Navigation lookup failed for query=%r: %s", query, exc)
-            return [_error_result(str(exc))]
+            if self.legacy_api_key and self.api_key:
+                try:
+                    origin_coords = _lon_lat_from_resolved(resolved_origin) if resolved_origin else self._ors_geocode(normalized_origin)
+                    destination_coords = _lon_lat_from_resolved(resolved_destination) if resolved_destination else self._ors_geocode(normalized_destination)
+                    route = self._ors_directions(origin_coords, destination_coords)
+                    result = self._normalize_ors_route(
+                        normalized_origin,
+                        normalized_destination,
+                        route,
+                        resolved_origin=resolved_origin,
+                        resolved_destination=resolved_destination,
+                        used_coordinate_resolver=used_resolver,
+                    )
+                    result.metadata["failure_reason"] = str(exc)
+                    result.metadata["provider_attempts"] = "geoapify_routing,openrouteservice_routing"
+                    return [result]
+                except Exception as fallback_exc:
+                    logger.warning("Navigation fallback failed for query=%r: %s", query, fallback_exc)
+            return [_error_result(str(exc), origin=normalized_origin, destination=normalized_destination, used_coordinate_resolver=used_resolver)]
 
     def _geoapify_geocode(self, place: str) -> tuple[float, float]:
         response = self.http_get(
@@ -125,11 +184,22 @@ class NavigationAgent:
         response.raise_for_status()
         return response.json()
 
-    def _normalize_geoapify_route(self, origin: str, destination: str, route: dict[str, Any]) -> AgentResult:
+    def _normalize_geoapify_route(
+        self,
+        origin: str,
+        destination: str,
+        route: dict[str, Any],
+        resolved_origin: ResolvedLocation | None = None,
+        resolved_destination: ResolvedLocation | None = None,
+        used_coordinate_resolver: bool = False,
+    ) -> AgentResult:
         summary = _geoapify_route_summary(route)
         distance_miles = round(summary.get("distance", 0) / 1609.344, 1)
         duration_minutes = round(summary.get("duration", 0) / 60)
         snippet = f"Driving route from {origin} to {destination}: about {distance_miles} miles and {duration_minutes} minutes."
+        warning = _implausible_route_warning(origin, destination, distance_miles)
+        if warning:
+            snippet = f"{snippet} Warning: {warning}"
         return AgentResult(
             agent_name="navigation",
             title=f"Route from {origin} to {destination}",
@@ -139,13 +209,53 @@ class NavigationAgent:
             sources=[GEOAPIFY_ROUTING_SOURCE_URL],
             confidence=0.75,
             source_type="navigation",
+            status="success",
+            metadata={
+                "provider_used": "geoapify",
+                "provider_attempts": "geoapify_routing" if used_coordinate_resolver else "geoapify_geocoding,geoapify_routing",
+                "origin": origin,
+                "destination": destination,
+                "normalized_origin": origin,
+                "normalized_destination": destination,
+                "origin_latitude": resolved_origin.latitude if resolved_origin else None,
+                "origin_longitude": resolved_origin.longitude if resolved_origin else None,
+                "destination_latitude": resolved_destination.latitude if resolved_destination else None,
+                "destination_longitude": resolved_destination.longitude if resolved_destination else None,
+                "used_coordinate_resolver": used_coordinate_resolver,
+                "fallback_used": False,
+                "warning": warning,
+            } if warning else {
+                "provider_used": "geoapify",
+                "provider_attempts": "geoapify_routing" if used_coordinate_resolver else "geoapify_geocoding,geoapify_routing",
+                "origin": origin,
+                "destination": destination,
+                "normalized_origin": origin,
+                "normalized_destination": destination,
+                "origin_latitude": resolved_origin.latitude if resolved_origin else None,
+                "origin_longitude": resolved_origin.longitude if resolved_origin else None,
+                "destination_latitude": resolved_destination.latitude if resolved_destination else None,
+                "destination_longitude": resolved_destination.longitude if resolved_destination else None,
+                "used_coordinate_resolver": used_coordinate_resolver,
+                "fallback_used": False,
+            },
         )
 
-    def _normalize_ors_route(self, origin: str, destination: str, route: dict[str, Any]) -> AgentResult:
+    def _normalize_ors_route(
+        self,
+        origin: str,
+        destination: str,
+        route: dict[str, Any],
+        resolved_origin: ResolvedLocation | None = None,
+        resolved_destination: ResolvedLocation | None = None,
+        used_coordinate_resolver: bool = False,
+    ) -> AgentResult:
         summary = _ors_route_summary(route)
         distance_miles = round(summary.get("distance", 0) / 1609.344, 1)
         duration_minutes = round(summary.get("duration", 0) / 60)
         snippet = f"Driving route from {origin} to {destination}: about {distance_miles} miles and {duration_minutes} minutes."
+        warning = _implausible_route_warning(origin, destination, distance_miles)
+        if warning:
+            snippet = f"{snippet} Warning: {warning}"
         return AgentResult(
             agent_name="navigation",
             title=f"Route from {origin} to {destination}",
@@ -155,6 +265,35 @@ class NavigationAgent:
             sources=[OPENROUTESERVICE_URL],
             confidence=0.75,
             source_type="navigation",
+            status="success",
+            metadata={
+                "provider_used": "openrouteservice",
+                "provider_attempts": "openrouteservice_routing" if used_coordinate_resolver else "openrouteservice_geocoding,openrouteservice_routing",
+                "origin": origin,
+                "destination": destination,
+                "normalized_origin": origin,
+                "normalized_destination": destination,
+                "origin_latitude": resolved_origin.latitude if resolved_origin else None,
+                "origin_longitude": resolved_origin.longitude if resolved_origin else None,
+                "destination_latitude": resolved_destination.latitude if resolved_destination else None,
+                "destination_longitude": resolved_destination.longitude if resolved_destination else None,
+                "used_coordinate_resolver": used_coordinate_resolver,
+                "fallback_used": True,
+                "warning": warning,
+            } if warning else {
+                "provider_used": "openrouteservice",
+                "provider_attempts": "openrouteservice_routing" if used_coordinate_resolver else "openrouteservice_geocoding,openrouteservice_routing",
+                "origin": origin,
+                "destination": destination,
+                "normalized_origin": origin,
+                "normalized_destination": destination,
+                "origin_latitude": resolved_origin.latitude if resolved_origin else None,
+                "origin_longitude": resolved_origin.longitude if resolved_origin else None,
+                "destination_latitude": resolved_destination.latitude if resolved_destination else None,
+                "destination_longitude": resolved_destination.longitude if resolved_destination else None,
+                "used_coordinate_resolver": used_coordinate_resolver,
+                "fallback_used": True,
+            },
         )
 
 
@@ -171,6 +310,10 @@ def extract_route(query: str) -> tuple[str | None, str | None]:
         if match:
             return match.group(1).strip(" ,"), match.group(2).strip(" ,")
     return None, None
+
+
+def normalize_route_location(location: str) -> str:
+    return normalize_location_name(location) or location.strip()
 
 
 def _geoapify_route_summary(route: dict[str, Any]) -> dict[str, float]:
@@ -204,7 +347,22 @@ def _ors_route_summary(route: dict[str, Any]) -> dict[str, float]:
     raise RuntimeError("OpenRouteService did not return a usable route summary.")
 
 
-def _error_result(error: str) -> AgentResult:
+def _implausible_route_warning(origin: str, destination: str, distance_miles: float) -> str | None:
+    max_miles = KNOWN_LOCAL_ROUTE_MAX_MILES.get(frozenset({origin, destination}))
+    if max_miles is not None and distance_miles > max_miles:
+        return (
+            f"route distance {distance_miles} miles is unusually high for this known local pair; "
+            "provider geocoding/routing may be ambiguous"
+        )
+    return None
+
+
+def _error_result(
+    error: str,
+    origin: str | None = None,
+    destination: str | None = None,
+    used_coordinate_resolver: bool = False,
+) -> AgentResult:
     return AgentResult(
         agent_name="navigation",
         content="Navigation lookup failed.",
@@ -212,4 +370,26 @@ def _error_result(error: str) -> AgentResult:
         confidence=0.0,
         source_type="navigation",
         error=error,
+        status="unavailable",
+        metadata={
+            "provider_used": "geoapify",
+            "provider_attempts": "geoapify_routing" if used_coordinate_resolver else "geoapify_geocoding,geoapify_routing",
+            "normalized_origin": origin,
+            "normalized_destination": destination,
+            "used_coordinate_resolver": used_coordinate_resolver,
+            "fallback_used": False,
+            "failure_reason": error,
+        },
     )
+
+
+def _lat_lon_from_resolved(resolved: ResolvedLocation | None) -> tuple[float, float]:
+    if resolved is None:
+        raise RuntimeError("Resolved location is required.")
+    return resolved.latitude, resolved.longitude
+
+
+def _lon_lat_from_resolved(resolved: ResolvedLocation | None) -> list[float]:
+    if resolved is None:
+        raise RuntimeError("Resolved location is required.")
+    return [resolved.longitude, resolved.latitude]

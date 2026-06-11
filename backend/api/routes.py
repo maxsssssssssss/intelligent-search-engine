@@ -14,6 +14,7 @@ from backend.config import load_environment
 from backend.rag.local_rag import LocalRAGService
 from backend.services.agent_executor import AgentExecutor
 from backend.services.cache_service import CacheService
+from backend.services.query_planner import create_query_plan, task_by_agent
 from backend.services.router import route_query
 
 load_environment()
@@ -48,20 +49,22 @@ async def search(request: SearchRequest) -> SearchResponse:
         request.query,
         indexed_documents_available=indexed_documents_available,
     )
-    selected_sources = [source for source in routing.selected_sources if source != "hybrid"]
-    handlers = _agent_handlers(request.query)
+    query_plan = create_query_plan(request.query, routing)
+    selected_sources = [task.agent_name for task in query_plan.agent_tasks]
+    handlers = _agent_handlers(query_plan)
     skipped = _skipped_sources(selected_sources)
     outcomes = await agent_executor.run(
         selected_sources,
         handlers,
         skipped=skipped,
         cache_service=cache_service,
-        cache_contexts=_agent_cache_contexts(request.query, selected_sources),
+        cache_contexts=_agent_cache_contexts(query_plan),
         bypass_cache=request.bypass_cache,
     )
 
     _answer_parts, all_sources, agent_results, retrieved_chunks = _build_response_parts(outcomes)
     agent_trace = [outcome.trace for outcome in outcomes]
+    _enrich_local_rag_trace(agent_trace)
     used_agents = [outcome.source for outcome in outcomes]
     sources = _dedupe_strings(all_sources)
     synthesis = synthesis_agent.synthesize(
@@ -72,6 +75,7 @@ async def search(request: SearchRequest) -> SearchResponse:
         agent_trace=agent_trace,
         sources=sources,
         used_agents=used_agents,
+        query_plan=query_plan,
     )
     return SearchResponse(
         query=request.query,
@@ -85,6 +89,7 @@ async def search(request: SearchRequest) -> SearchResponse:
         retrieved_chunks=retrieved_chunks,
         agent_trace=agent_trace,
         synthesis_metadata=synthesis.metadata,
+        query_plan=query_plan,
     )
 
 
@@ -136,62 +141,59 @@ def _mock_answer_for_sources(sources: list[str]) -> str:
     return "No implemented source was available for this query."
 
 
-def _agent_handlers(query: str) -> dict:
+def _agent_handlers(query_plan) -> dict:
+    tasks = task_by_agent(query_plan)
     handlers = {
-        "web_search": lambda: web_search_agent.search(query),
-        "weather": lambda: weather_agent.search(query),
-        "finance": lambda: finance_agent.search(query),
-        "maps": lambda: maps_agent.search(query),
-        "navigation": lambda: navigation_agent.search(query),
+        "web_search": lambda: web_search_agent.search(tasks["web_search"].normalized_query),
+        "weather": lambda: weather_agent.search(tasks["weather"].normalized_query),
+        "finance": lambda: finance_agent.search(tasks["finance"].normalized_query),
+        "maps": lambda: maps_agent.search(tasks["maps"].normalized_query),
+        "navigation": lambda: navigation_agent.search(tasks["navigation"].normalized_query),
     }
     if local_rag_service.has_documents():
-        handlers["local_rag"] = lambda: local_rag_service.search(query)
+        handlers["local_rag"] = lambda: local_rag_service.search(tasks["local_rag"].normalized_query)
     return handlers
 
 
-def _agent_cache_contexts(query: str, selected_sources: list[str]) -> dict[str, dict]:
+def _agent_cache_contexts(query_plan) -> dict[str, dict]:
     contexts: dict[str, dict] = {}
-
-    if "web_search" in selected_sources:
-        contexts["web_search"] = {"query": clean_search_query(query), "params": {}}
-
-    if "weather" in selected_sources:
-        location = extract_location(query)
-        target_date = extract_target_date(query).isoformat()
-        contexts["weather"] = {
-            "query": location or query,
-            "params": {"location": location, "date": target_date},
+    for task in query_plan.agent_tasks:
+        contexts[task.agent_name] = {
+            "query": task.normalized_query,
+            "params": task.parameters,
         }
-
-    if "finance" in selected_sources:
-        ticker = extract_ticker(query)
-        contexts["finance"] = {
-            "query": ticker or query,
-            "params": {"ticker": ticker},
-        }
-
-    if "maps" in selected_sources:
-        place_type, location = extract_place_query(query)
-        contexts["maps"] = {
-            "query": f"{place_type} near {location}" if location else query,
-            "params": {"place_type": place_type, "location": location},
-        }
-
-    if "navigation" in selected_sources:
-        origin, destination = extract_route(query)
-        contexts["navigation"] = {
-            "query": f"{origin} to {destination}" if origin and destination else query,
-            "params": {"origin": origin, "destination": destination},
-        }
-
     return contexts
 
 
 def _skipped_sources(selected_sources: list[str]) -> dict[str, str]:
     skipped: dict[str, str] = {}
     if "local_rag" in selected_sources and not local_rag_service.has_documents():
-        skipped["local_rag"] = "No indexed documents are available. Upload a document first."
+        skipped["local_rag"] = "No uploaded documents are currently indexed."
     return skipped
+
+
+def _local_rag_document_state() -> dict:
+    document_state = getattr(local_rag_service, "document_state", None)
+    if callable(document_state):
+        return document_state()
+    has_documents = local_rag_service.has_documents()
+    return {
+        "indexed_document_count": 1 if has_documents else 0,
+        "source_filenames": [],
+        "persisted_local_store": has_documents,
+    }
+
+
+def _enrich_local_rag_trace(agent_trace: list) -> None:
+    state = None
+    for trace in agent_trace:
+        if trace.agent_name != "local_rag":
+            continue
+        if state is None:
+            state = _local_rag_document_state()
+        trace.indexed_document_count = int(state.get("indexed_document_count", 0))
+        trace.source_filenames = [str(item) for item in state.get("source_filenames", []) if item]
+        trace.persisted_local_store = bool(state.get("persisted_local_store", False))
 
 
 def _build_response_parts(outcomes: list) -> tuple[list[str], list[str], list, list]:

@@ -4,7 +4,7 @@ from typing import Any
 import requests
 import streamlit as st
 
-from frontend.display_helpers import agent_trace_rows, source_rows
+from frontend.display_helpers import agent_trace_rows, query_plan_rows, safe_markdown_answer, source_rows
 
 
 API_BASE_URL = "http://127.0.0.1:8000"
@@ -155,9 +155,10 @@ def run_search(query: str, bypass_cache: bool = False) -> None:
     agent_results = data.get("agent_results", [])
     agent_trace = data.get("agent_trace", [])
     synthesis_metadata = data.get("synthesis_metadata", {})
+    query_plan = data.get("query_plan", {})
 
     st.markdown("### Synthesized Answer")
-    st.info(data.get("answer", "No answer returned."))
+    st.markdown(safe_markdown_answer(data.get("answer", "No answer returned.")))
 
     if isinstance(synthesis_metadata, dict):
         with st.expander("Synthesis metadata", expanded=False):
@@ -166,6 +167,13 @@ def run_search(query: str, bypass_cache: bool = False) -> None:
             meta_cols[1].write(f"Provider: {synthesis_metadata.get('provider', 'unknown')}")
             meta_cols[2].write(f"Model: {synthesis_metadata.get('model', 'unknown')}")
             meta_cols[3].write(f"Fallback: {synthesis_metadata.get('fallback_used', False)}")
+            st.write(f"Coverage guard applied: {synthesis_metadata.get('coverage_guard_applied', False)}")
+            if synthesis_metadata.get("omitted_agents"):
+                st.write("Omitted agents")
+                st.write(synthesis_metadata["omitted_agents"])
+            if synthesis_metadata.get("appended_agents"):
+                st.write("Appended agents")
+                st.write(synthesis_metadata["appended_agents"])
             warnings = synthesis_metadata.get("warnings", [])
             if warnings:
                 st.write("Warnings")
@@ -193,6 +201,29 @@ def run_search(query: str, bypass_cache: bool = False) -> None:
 
     with st.expander("Routing result", expanded=False):
         st.json(routing_result)
+
+    plan_rows = query_plan_rows(query_plan)
+    if plan_rows:
+        with st.expander("Query Plan", expanded=True):
+            if isinstance(query_plan, dict):
+                plan_cols = st.columns(3)
+                plan_cols[0].write(f"Provider: {query_plan.get('planner_provider', 'deterministic')}")
+                plan_cols[1].write(f"Confidence: {query_plan.get('planner_confidence', '')}")
+                plan_cols[2].write(f"Fallback used: {query_plan.get('planner_fallback_used', False)}")
+                missing = query_plan.get("missing_parameters", {})
+                if missing:
+                    st.write("Missing parameters")
+                    st.json(missing)
+                if query_plan.get("planner_validation_error"):
+                    st.error(query_plan["planner_validation_error"])
+            st.dataframe(plan_rows, use_container_width=True, hide_index=True)
+            warnings = query_plan.get("warnings", []) if isinstance(query_plan, dict) else []
+            if warnings:
+                st.write("Warnings")
+                st.write(warnings)
+    elif query_plan:
+        with st.expander("Query Plan", expanded=False):
+            st.json(query_plan)
 
     st.markdown("### Used Agents")
     st.write(format_list(used_agents))

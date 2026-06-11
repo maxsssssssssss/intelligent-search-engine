@@ -62,23 +62,27 @@ class WebSearchAgent:
 
     def search(self, query: str) -> list[AgentResult]:
         cleaned_query = clean_search_query(query)
-        attempts = [
-            ("duckduckgo_text", cleaned_query, self.search_provider),
-        ]
+        attempts = []
         if _looks_like_news_query(cleaned_query):
             attempts.append(("google_news_rss", cleaned_query, self.rss_provider))
-        attempts.append(("duckduckgo_news", cleaned_query, self.news_provider))
+            attempts.append(("duckduckgo_news", cleaned_query, self.news_provider))
+        attempts.append(("duckduckgo_text", cleaned_query, self.search_provider))
         simplified_query = simplify_search_query(cleaned_query)
         if simplified_query != cleaned_query:
             attempts.append(("duckduckgo_text_simplified", simplified_query, self.search_provider))
 
         last_error = ""
+        provider_errors: list[str] = []
+        provider_attempts: list[str] = [provider_name for provider_name, _query, _provider in attempts]
         last_metadata: dict[str, str | int | float | bool | None] = {
             "original_query": query,
             "cleaned_query": cleaned_query,
             "raw_result_count": 0,
             "filtered_result_count": 0,
             "provider_used": "",
+            "provider_attempts": ",".join(provider_attempts),
+            "provider_errors": "",
+            "fallback_used": False,
         }
 
         for provider_name, provider_query, provider in attempts:
@@ -86,6 +90,7 @@ class WebSearchAgent:
                 raw_results = list(provider(provider_query, self.max_results))
             except Exception as exc:
                 last_error = str(exc)
+                provider_errors.append(f"{provider_name}: {last_error}")
                 logger.warning(
                     "Web search provider failed: provider=%s original_query=%r cleaned_query=%r provider_query=%r error=%s",
                     provider_name,
@@ -104,14 +109,19 @@ class WebSearchAgent:
                 "raw_result_count": len(raw_results),
                 "filtered_result_count": len(results),
                 "provider_used": provider_name,
+                "provider_attempts": ",".join(provider_attempts),
+                "provider_errors": "; ".join(provider_errors),
+                "fallback_used": provider_name != attempts[0][0],
             }
             last_metadata = metadata
             if results:
                 for result in results:
                     result.metadata = metadata
+                    result.status = "success"
                 return results
 
         error = last_error or "No usable web search results after filtering."
+        last_metadata["provider_errors"] = "; ".join(provider_errors)
         return [
             AgentResult(
                 agent_name="web_search",
@@ -120,6 +130,7 @@ class WebSearchAgent:
                 confidence=0.0,
                 source_type="web_search",
                 error=error,
+                status="unavailable",
                 metadata=last_metadata,
             )
         ]

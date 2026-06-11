@@ -13,7 +13,7 @@ def test_web_search_agent_returns_normalized_results() -> None:
             }
         ]
 
-    agent = WebSearchAgent(search_provider=fake_provider, max_results=2)
+    agent = WebSearchAgent(search_provider=fake_provider, rss_provider=lambda query, max_results: [], max_results=2)
 
     results = agent.search("latest AI agents")
 
@@ -66,7 +66,7 @@ def test_web_search_agent_filters_search_engine_homepages() -> None:
             },
         ]
 
-    agent = WebSearchAgent(search_provider=fake_provider, max_results=5)
+    agent = WebSearchAgent(search_provider=fake_provider, rss_provider=lambda query, max_results: [], max_results=5)
 
     results = agent.search("Search the latest news about AI agents.")
 
@@ -109,7 +109,7 @@ def test_web_search_agent_keeps_valid_nvidia_news_results() -> None:
     assert results[0].metadata["provider_used"] == "duckduckgo_text"
 
 
-def test_web_search_agent_tries_news_fallback_when_text_has_no_usable_results() -> None:
+def test_web_search_agent_tries_duckduckgo_news_when_rss_and_text_have_no_usable_results() -> None:
     provider_calls = []
 
     def empty_text_provider(query: str, max_results: int):
@@ -129,27 +129,25 @@ def test_web_search_agent_tries_news_fallback_when_text_has_no_usable_results() 
     agent = WebSearchAgent(
         search_provider=empty_text_provider,
         news_provider=news_provider,
-        rss_provider=lambda query, max_results: [],
+        rss_provider=lambda query, max_results: provider_calls.append(("rss", query)) or [],
         max_results=3,
     )
 
     results = agent.search("Search the latest news about Nvidia and tell me Nvidia's current stock price.")
 
     assert provider_calls == [
-        ("text", "latest news Nvidia"),
+        ("rss", "latest news Nvidia"),
         ("news", "latest news Nvidia"),
     ]
     assert len(results) == 1
     assert results[0].url == "https://example.com/nvidia-news"
     assert results[0].metadata["provider_used"] == "duckduckgo_news"
+    assert results[0].metadata["provider_attempts"] == "google_news_rss,duckduckgo_news,duckduckgo_text,duckduckgo_text_simplified"
+    assert results[0].metadata["fallback_used"] is True
 
 
 def test_web_search_agent_tries_rss_fallback_for_news_queries() -> None:
     provider_calls = []
-
-    def empty_text_provider(query: str, max_results: int):
-        provider_calls.append(("text", query))
-        return []
 
     def rss_provider(query: str, max_results: int):
         provider_calls.append(("rss", query))
@@ -162,7 +160,7 @@ def test_web_search_agent_tries_rss_fallback_for_news_queries() -> None:
         ]
 
     agent = WebSearchAgent(
-        search_provider=empty_text_provider,
+        search_provider=lambda query, max_results: provider_calls.append(("text", query)) or [],
         news_provider=lambda query, max_results: [],
         rss_provider=rss_provider,
         max_results=3,
@@ -171,12 +169,45 @@ def test_web_search_agent_tries_rss_fallback_for_news_queries() -> None:
     results = agent.search("Search the latest news about Nvidia.")
 
     assert provider_calls == [
-        ("text", "latest news Nvidia"),
         ("rss", "latest news Nvidia"),
     ]
     assert len(results) == 1
     assert results[0].url == "https://news.example.com/nvidia-ai"
     assert results[0].metadata["provider_used"] == "google_news_rss"
+
+
+def test_web_search_agent_provider_timeout_falls_back_to_next_provider() -> None:
+    provider_calls = []
+
+    def timed_out_rss(query: str, max_results: int):
+        provider_calls.append(("rss", query))
+        raise TimeoutError("rss timeout")
+
+    def news_provider(query: str, max_results: int):
+        provider_calls.append(("news", query))
+        return [
+            {
+                "title": "AI agents update",
+                "body": "AI agents are being adopted in enterprise workflows.",
+                "href": "https://example.com/ai-agents",
+            }
+        ]
+
+    agent = WebSearchAgent(
+        search_provider=lambda query, max_results: provider_calls.append(("text", query)) or [],
+        news_provider=news_provider,
+        rss_provider=timed_out_rss,
+    )
+
+    results = agent.search("Search the latest news about AI agents.")
+
+    assert provider_calls == [
+        ("rss", "latest news AI agents"),
+        ("news", "latest news AI agents"),
+    ]
+    assert results[0].url == "https://example.com/ai-agents"
+    assert "google_news_rss: rss timeout" in results[0].metadata["provider_errors"]
+    assert results[0].metadata["provider_attempts"] == "google_news_rss,duckduckgo_news,duckduckgo_text,duckduckgo_text_simplified"
 
 
 def test_web_search_agent_accepts_short_provider_timeout() -> None:
@@ -237,3 +268,5 @@ def test_web_search_agent_returns_error_result_on_failure() -> None:
     assert results[0].agent_name == "web_search"
     assert results[0].source_type == "web_search"
     assert results[0].error == "provider unavailable"
+    assert results[0].status == "unavailable"
+    assert results[0].metadata["provider_attempts"] == "google_news_rss,duckduckgo_news,duckduckgo_text,duckduckgo_text_simplified"

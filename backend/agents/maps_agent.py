@@ -101,6 +101,8 @@ class MapsAgent:
             sources=[url],
             confidence=0.75,
             source_type="maps",
+            status="success",
+            metadata={"provider_used": "geoapify", "normalized_query": search_text},
         )
 
 
@@ -144,4 +146,6 @@ def _error_result(error: str) -> AgentResult:
         confidence=0.0,
         source_type="maps",
         error=error,
+        status="unavailable",
+        metadata={"provider_used": "geoapify", "failure_reason": error},
     )

@@ -1,5 +1,6 @@
 from typing import Any
 from urllib.parse import urlparse
+import re
 
 
 def shorten_cache_key(cache_key: Any, visible_chars: int = 10) -> str:
@@ -9,6 +10,11 @@ def shorten_cache_key(cache_key: Any, visible_chars: int = 10) -> str:
     if len(value) <= visible_chars + 3:
         return value
     return f"{value[:visible_chars]}..."
+
+
+def safe_markdown_answer(answer: Any) -> str:
+    text = str(answer or "")
+    return re.sub(r"(?<!\\)\$(?=\d)", r"\\$", text)
 
 
 def source_rows(sources: Any, agent_results: Any = None) -> list[dict[str, Any]]:
@@ -44,9 +50,40 @@ def agent_trace_rows(agent_trace: Any) -> list[dict[str, Any]]:
                 "Status": item.get("status", ""),
                 "Cache hit": item.get("cache_hit", False),
                 "Cache key": shorten_cache_key(item.get("cache_key")),
+                "Provider": item.get("provider_used") or "",
+                "Provider attempts": item.get("provider_attempts") or "",
+                "Fallback": item.get("fallback_used") if item.get("fallback_used") is not None else "",
+                "Coordinate resolver": item.get("used_coordinate_resolver") if item.get("used_coordinate_resolver") is not None else "",
+                "Normalized query": item.get("normalized_query") or "",
+                "Indexed docs": item.get("indexed_document_count") if item.get("indexed_document_count") is not None else "",
+                "Source files": ", ".join(item.get("source_filenames") or []),
+                "Persisted store": item.get("persisted_local_store") if item.get("persisted_local_store") is not None else "",
                 "Latency ms": item.get("latency_ms", ""),
                 "Result count": item.get("result_count", ""),
-                "Error": item.get("error") or "",
+                "Failure reason": item.get("failure_reason") or item.get("error") or "",
+            }
+        )
+    return rows
+
+
+def query_plan_rows(query_plan: Any) -> list[dict[str, Any]]:
+    if not isinstance(query_plan, dict):
+        return []
+    tasks = query_plan.get("agent_tasks")
+    if not isinstance(tasks, list):
+        return []
+
+    rows = []
+    for task in tasks:
+        if not isinstance(task, dict):
+            continue
+        rows.append(
+            {
+                "Agent": task.get("agent_name", ""),
+                "Normalized query": task.get("normalized_query", ""),
+                "Parameters": task.get("parameters", {}),
+                "Required": task.get("required", True),
+                "Priority": task.get("priority", ""),
             }
         )
     return rows

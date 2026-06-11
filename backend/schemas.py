@@ -54,6 +54,37 @@ class AgentTrace(BaseModel):
     cache_key: str | None = None
     ttl_seconds: int | None = None
     cached_at: float | None = None
+    provider_used: str | None = None
+    provider_attempts: str | None = None
+    fallback_used: bool | None = None
+    used_coordinate_resolver: bool | None = None
+    failure_reason: str | None = None
+    normalized_query: str | None = None
+    parameters: dict[str, str | int | float | bool | None] = Field(default_factory=dict)
+    indexed_document_count: int | None = None
+    source_filenames: list[str] = Field(default_factory=list)
+    persisted_local_store: bool | None = None
+
+
+class AgentTask(BaseModel):
+    agent_name: str
+    task_query: str
+    normalized_query: str
+    parameters: dict[str, str | int | float | bool | None] = Field(default_factory=dict)
+    priority: int = 100
+    required: bool = True
+
+
+class QueryPlan(BaseModel):
+    original_query: str
+    routing_mode: str
+    agent_tasks: list[AgentTask] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    missing_parameters: dict[str, list[str]] = Field(default_factory=dict)
+    planner_confidence: float = Field(default=1.0, ge=0.0, le=1.0)
+    planner_provider: str = "deterministic"
+    planner_fallback_used: bool = False
+    planner_validation_error: str | None = None
 
 
 class SynthesisMetadata(BaseModel):
@@ -64,6 +95,9 @@ class SynthesisMetadata(BaseModel):
     fallback_used: bool = False
     warnings: list[str] = Field(default_factory=list)
     error: str | None = None
+    coverage_guard_applied: bool = False
+    omitted_agents: list[str] = Field(default_factory=list)
+    appended_agents: list[str] = Field(default_factory=list)
 
 
 class RetrievedChunk(BaseModel):
@@ -84,6 +118,7 @@ class SearchResponse(BaseModel):
     retrieved_chunks: list[RetrievedChunk] = Field(default_factory=list)
     agent_trace: list[AgentTrace] = Field(default_factory=list)
     synthesis_metadata: SynthesisMetadata = Field(default_factory=SynthesisMetadata)
+    query_plan: QueryPlan | None = None
 
 
 class UploadResponse(BaseModel):

@@ -77,19 +77,31 @@ class AgentExecutor:
         if cache_lookup and cache_lookup.cache_hit:
             result = _deserialize_cached_result(cache_lookup.value)
             latency_ms = _elapsed_ms(started_at)
+            status = _outcome_status(result)
             return AgentExecutionOutcome(
                 source=source,
-                status="success",
+                status=status,
                 result=result,
                 trace=AgentTrace(
                     agent_name=source,
-                    status="success",
+                    status=status,
                     latency_ms=latency_ms,
                     result_count=_result_count(result),
+                    error=_result_error(result),
                     cache_hit=True,
                     cache_key=cache_lookup.cache_key,
                     ttl_seconds=cache_lookup.ttl_seconds,
                     cached_at=cache_lookup.cached_at,
+                    provider_used=_provider_used(result),
+                    provider_attempts=_metadata_string(result, "provider_attempts"),
+                    fallback_used=_fallback_used(result),
+                    used_coordinate_resolver=_metadata_bool(result, "used_coordinate_resolver"),
+                    failure_reason=_metadata_string(result, "failure_reason"),
+                    normalized_query=_normalized_query(cache_context),
+                    parameters=_parameters(cache_context),
+                    indexed_document_count=_indexed_document_count(result),
+                    source_filenames=_source_filenames(result),
+                    persisted_local_store=_persisted_local_store(result),
                 ),
             )
 
@@ -111,6 +123,9 @@ class AgentExecutor:
                     cache_hit=False,
                     cache_key=cache_lookup.cache_key if cache_lookup else None,
                     ttl_seconds=cache_lookup.ttl_seconds if cache_lookup else None,
+                    failure_reason="timeout",
+                    normalized_query=_normalized_query(cache_context),
+                    parameters=_parameters(cache_context),
                 ),
             )
         except Exception as exc:
@@ -130,9 +145,13 @@ class AgentExecutor:
                     cache_hit=False,
                     cache_key=cache_lookup.cache_key if cache_lookup else None,
                     ttl_seconds=cache_lookup.ttl_seconds if cache_lookup else None,
+                    failure_reason=error,
+                    normalized_query=_normalized_query(cache_context),
+                    parameters=_parameters(cache_context),
                 ),
             )
 
+        status = _outcome_status(result)
         if cache_lookup and cache_service and _is_cacheable_success(result):
             cache_lookup = cache_service.set(
                 source,
@@ -144,17 +163,28 @@ class AgentExecutor:
         latency_ms = _elapsed_ms(started_at)
         return AgentExecutionOutcome(
             source=source,
-            status="success",
+            status=status,
             result=result,
             trace=AgentTrace(
                 agent_name=source,
-                status="success",
+                status=status,
                 latency_ms=latency_ms,
                 result_count=_result_count(result),
+                error=_result_error(result),
                 cache_hit=False,
                 cache_key=cache_lookup.cache_key if cache_lookup else None,
                 ttl_seconds=cache_lookup.ttl_seconds if cache_lookup else None,
                 cached_at=cache_lookup.cached_at if cache_lookup else None,
+                provider_used=_provider_used(result),
+                provider_attempts=_metadata_string(result, "provider_attempts"),
+                fallback_used=_fallback_used(result),
+                used_coordinate_resolver=_metadata_bool(result, "used_coordinate_resolver"),
+                failure_reason=_metadata_string(result, "failure_reason"),
+                normalized_query=_normalized_query(cache_context),
+                parameters=_parameters(cache_context),
+                indexed_document_count=_indexed_document_count(result),
+                source_filenames=_source_filenames(result),
+                persisted_local_store=_persisted_local_store(result),
             ),
         )
 
@@ -180,6 +210,8 @@ def _skipped_outcome(source: str, reason: str) -> AgentExecutionOutcome:
             latency_ms=0.0,
             result_count=0,
             error=reason,
+            normalized_query=None,
+            parameters={},
         ),
     )
 
@@ -201,6 +233,7 @@ def _error_agent_result(source: str, error: str, status: str, latency_ms: float)
             error=error,
             status=status,
             latency_ms=latency_ms,
+            metadata={"failure_reason": error},
         )
     ]
 
@@ -256,6 +289,106 @@ def _is_cacheable_success(result: Any) -> bool:
     if isinstance(result, AgentResult):
         return result.error is None
     return result is not None
+
+
+def _outcome_status(result: Any) -> str:
+    if isinstance(result, list) and result and all(isinstance(item, AgentResult) for item in result):
+        statuses = {item.status for item in result if item.status}
+        if statuses and len(statuses) == 1:
+            status = next(iter(statuses))
+            if status in {"success", "unavailable", "error", "timeout", "skipped"}:
+                return status
+        if all(item.error for item in result):
+            return "unavailable"
+        return "success"
+    if isinstance(result, AgentResult):
+        if result.status in {"success", "unavailable", "error", "timeout", "skipped"}:
+            return result.status
+        return "unavailable" if result.error else "success"
+    return "success"
+
+
+def _result_error(result: Any) -> str | None:
+    if isinstance(result, list):
+        errors = [item.error for item in result if isinstance(item, AgentResult) and item.error]
+        return "; ".join(errors) if errors else None
+    if isinstance(result, AgentResult):
+        return result.error
+    return None
+
+
+def _provider_used(result: Any) -> str | None:
+    metadata = _first_result_metadata(result)
+    value = metadata.get("provider_used") or metadata.get("provider")
+    return str(value) if value else None
+
+
+def _fallback_used(result: Any) -> bool | None:
+    metadata = _first_result_metadata(result)
+    value = metadata.get("fallback_used")
+    return bool(value) if value is not None else None
+
+
+def _metadata_string(result: Any, key: str) -> str | None:
+    value = _first_result_metadata(result).get(key)
+    return str(value) if value not in (None, "") else None
+
+
+def _metadata_bool(result: Any, key: str) -> bool | None:
+    value = _first_result_metadata(result).get(key)
+    return bool(value) if value is not None else None
+
+
+def _first_result_metadata(result: Any) -> dict[str, Any]:
+    if isinstance(result, list):
+        for item in result:
+            if isinstance(item, AgentResult):
+                return item.metadata or {}
+    if isinstance(result, AgentResult):
+        return result.metadata or {}
+    return {}
+
+
+def _document_state(result: Any) -> dict[str, Any]:
+    if isinstance(result, dict) and isinstance(result.get("document_state"), dict):
+        return result["document_state"]
+    return {}
+
+
+def _indexed_document_count(result: Any) -> int | None:
+    value = _document_state(result).get("indexed_document_count")
+    return int(value) if isinstance(value, int) else None
+
+
+def _source_filenames(result: Any) -> list[str]:
+    value = _document_state(result).get("source_filenames")
+    if not isinstance(value, list):
+        return []
+    return [str(item) for item in value if item]
+
+
+def _persisted_local_store(result: Any) -> bool | None:
+    value = _document_state(result).get("persisted_local_store")
+    return bool(value) if value is not None else None
+
+
+def _normalized_query(cache_context: dict[str, Any] | None) -> str | None:
+    if not cache_context:
+        return None
+    query = cache_context.get("query")
+    return query if isinstance(query, str) else None
+
+
+def _parameters(cache_context: dict[str, Any] | None) -> dict[str, str | int | float | bool | None]:
+    if not cache_context or not isinstance(cache_context.get("params"), dict):
+        return {}
+    params = {}
+    for key, value in cache_context["params"].items():
+        if value is None or isinstance(value, (str, int, float, bool)):
+            params[key] = value
+        else:
+            params[key] = str(value)
+    return params
 
 
 def _result_count(result: Any) -> int:

@@ -32,9 +32,23 @@ class VectorStore:
         self._use_chroma = self._init_chroma()
 
     def has_documents(self) -> bool:
+        return self.document_count() > 0
+
+    def document_count(self) -> int:
         if self._use_chroma:
-            return self._collection.count() > 0
-        return len(self._load_fallback()) > 0
+            return int(self._collection.count())
+        return len(self._load_fallback())
+
+    def source_files(self) -> list[str]:
+        if self._use_chroma:
+            return self._chroma_source_files()
+
+        files = {
+            str(record.get("metadata", {}).get("source_file"))
+            for record in self._load_fallback()
+            if record.get("metadata", {}).get("source_file")
+        }
+        return sorted(files)
 
     def add_chunks(self, chunks: list[DocumentChunk], embeddings: list[list[float]]) -> int:
         if not chunks:
@@ -100,6 +114,23 @@ class VectorStore:
             }
             for record in ranked[:top_k]
         ]
+
+    def _chroma_source_files(self) -> list[str]:
+        try:
+            count = self.document_count()
+            if count == 0:
+                return []
+            result = self._collection.get(limit=min(count, 5000), include=["metadatas"])
+        except Exception as exc:
+            logger.warning("Unable to read ChromaDB source metadata: %s", exc)
+            return []
+
+        files = {
+            str(metadata.get("source_file"))
+            for metadata in result.get("metadatas", [])
+            if isinstance(metadata, dict) and metadata.get("source_file")
+        }
+        return sorted(files)
 
     def _init_chroma(self) -> bool:
         started_at = perf_counter()

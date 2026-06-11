@@ -1,0 +1,122 @@
+[
+  {
+    "id": "local_rag_pipeline",
+    "query": "What does the uploaded document say about the Local RAG pipeline?",
+    "expected_sources": ["local_rag"],
+    "expected_routing_mode": "single",
+    "description": "Local RAG document question",
+    "requires_uploaded_doc": true,
+    "requires_api_keys": [],
+    "notes": "Use --upload-sample-doc or upload a document before running this query."
+  },
+  {
+    "id": "web_ai_agents_news",
+    "query": "Search the latest news about AI agents.",
+    "expected_sources": ["web_search"],
+    "expected_routing_mode": "single",
+    "description": "Web search news query",
+    "requires_uploaded_doc": false,
+    "requires_api_keys": [],
+    "notes": "Uses public web/news providers and may vary by network."
+  },
+  {
+    "id": "weather_new_york",
+    "query": "What is the weather in New York tomorrow?",
+    "expected_sources": ["weather"],
+    "expected_routing_mode": "single",
+    "description": "Weather query",
+    "requires_uploaded_doc": false,
+    "requires_api_keys": [],
+    "notes": "Open-Meteo does not require an API key."
+  },
+  {
+    "id": "finance_apple",
+    "query": "What is Apple's stock price?",
+    "expected_sources": ["finance"],
+    "expected_routing_mode": "single",
+    "description": "Finance query",
+    "requires_uploaded_doc": false,
+    "requires_api_keys": ["ALPHA_VANTAGE_API_KEY"],
+    "notes": "Graceful fallback expected when Alpha Vantage key is missing."
+  },
+  {
+    "id": "maps_princeton_restaurants",
+    "query": "Find restaurants near Princeton.",
+    "expected_sources": ["maps"],
+    "expected_routing_mode": "single",
+    "description": "Maps places query",
+    "requires_uploaded_doc": false,
+    "requires_api_keys": ["GEOAPIFY_API_KEY"],
+    "notes": "Graceful fallback expected when Geoapify key is missing."
+  },
+  {
+    "id": "navigation_princeton_ny",
+    "query": "How do I drive from Princeton to New York?",
+    "expected_sources": ["navigation"],
+    "expected_routing_mode": "single",
+    "description": "Navigation route query",
+    "requires_uploaded_doc": false,
+    "requires_api_keys": ["GEOAPIFY_API_KEY"],
+    "notes": "Graceful fallback expected when Geoapify key is missing."
+  },
+  {
+    "id": "hybrid_web_finance_nvidia",
+    "query": "Search the latest news about Nvidia and tell me Nvidia's current stock price.",
+    "expected_sources": ["finance", "web_search"],
+    "expected_routing_mode": "hybrid",
+    "description": "Hybrid web search and finance query",
+    "requires_uploaded_doc": false,
+    "requires_api_keys": ["ALPHA_VANTAGE_API_KEY"],
+    "notes": "Web search should still be evaluated if finance key is missing."
+  },
+  {
+    "id": "hybrid_local_web_future",
+    "query": "According to the uploaded document and latest web search, what are future improvements for AI agents?",
+    "expected_sources": ["local_rag", "web_search"],
+    "expected_routing_mode": "hybrid",
+    "description": "Hybrid Local RAG and web search query",
+    "requires_uploaded_doc": true,
+    "requires_api_keys": [],
+    "notes": "Use --upload-sample-doc or upload a document before running this query."
+  },
+  {
+    "id": "hybrid_maps_navigation",
+    "query": "Find restaurants near Princeton and give me driving directions from Edison NJ to Princeton.",
+    "expected_sources": ["maps", "navigation"],
+    "expected_routing_mode": "hybrid",
+    "description": "Hybrid maps and navigation query",
+    "requires_uploaded_doc": false,
+    "requires_api_keys": ["GEOAPIFY_API_KEY"],
+    "notes": "Both agents should degrade gracefully without Geoapify key."
+  },
+  {
+    "id": "hybrid_local_finance",
+    "query": "According to the uploaded document, which agent handles finance queries, and what is Apple's stock price?",
+    "expected_sources": ["local_rag", "finance"],
+    "expected_routing_mode": "hybrid",
+    "description": "Hybrid Local RAG and finance query",
+    "requires_uploaded_doc": true,
+    "requires_api_keys": ["ALPHA_VANTAGE_API_KEY"],
+    "notes": "Use --upload-sample-doc or upload a document before running this query."
+  },
+  {
+    "id": "hybrid_local_weather",
+    "query": "According to the uploaded document, what does the system say about agents, and what is the weather in New York tomorrow?",
+    "expected_sources": ["local_rag", "weather"],
+    "expected_routing_mode": "hybrid",
+    "description": "Hybrid Local RAG and weather query",
+    "requires_uploaded_doc": true,
+    "requires_api_keys": [],
+    "notes": "Use --upload-sample-doc or upload a document before running this query."
+  },
+  {
+    "id": "stress_multi_agent",
+    "query": "According to the uploaded document, search the latest news about AI agents, check Nvidia's stock price, tell me the weather in New York tomorrow, find restaurants near Princeton, and give directions from Edison NJ to Princeton.",
+    "expected_sources": ["local_rag", "web_search", "finance", "weather", "maps", "navigation"],
+    "expected_routing_mode": "hybrid",
+    "description": "Full multi-agent stress query",
+    "requires_uploaded_doc": true,
+    "requires_api_keys": ["ALPHA_VANTAGE_API_KEY", "GEOAPIFY_API_KEY"],
+    "notes": "Expected to demonstrate partial results if API keys are unavailable."
+  }
+]

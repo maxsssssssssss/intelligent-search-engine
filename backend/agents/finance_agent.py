@@ -65,6 +65,8 @@ class FinanceAgent:
             sources=[ALPHA_VANTAGE_URL],
             confidence=0.8,
             source_type="finance",
+            status="success",
+            metadata={"provider_used": "alpha_vantage", "ticker": ticker},
         )
 
     def _earnings_result(self, ticker: str) -> AgentResult:
@@ -87,6 +89,8 @@ class FinanceAgent:
             sources=[ALPHA_VANTAGE_URL],
             confidence=0.75,
             source_type="finance",
+            status="success",
+            metadata={"provider_used": "alpha_vantage", "ticker": ticker},
         )
 
     def _call_alpha_vantage(self, params: dict[str, str]) -> dict[str, Any]:
@@ -121,4 +125,10 @@ def _error_result(error: str, ticker: str | None = None) -> AgentResult:
         confidence=0.0,
         source_type="finance",
         error=error,
+        status="unavailable",
+        metadata={
+            "provider_used": "alpha_vantage",
+            "ticker": ticker,
+            "failure_reason": error,
+        },
     )
