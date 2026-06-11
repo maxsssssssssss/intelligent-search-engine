@@ -1,10 +1,18 @@
 from fastapi.testclient import TestClient
+import pytest
 
 from backend.api import routes
 from backend.main import app
+from backend.services.cache_service import CacheService
 
 
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def isolate_route_cache(tmp_path):
+    routes.cache_service = CacheService(cache_dir=tmp_path / "cache")
+    yield
 
 
 class FakeLocalRAGService:
@@ -83,6 +91,28 @@ class FakeWebSearchAgent:
                 url="https://example.com/ai-agents",
                 content="AI agents are being discussed in current technology news.",
                 sources=["https://example.com/ai-agents"],
+                confidence=0.65,
+                source_type="web_search",
+            )
+        ]
+
+
+class CountingWebSearchAgent:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def search(self, query: str):
+        from backend.schemas import AgentResult
+
+        self.calls += 1
+        return [
+            AgentResult(
+                agent_name="web_search",
+                title=f"AI agents headline {self.calls}",
+                snippet=f"AI agents cache test call {self.calls}.",
+                url=f"https://example.com/ai-agents-{self.calls}",
+                content=f"AI agents cache test call {self.calls}.",
+                sources=[f"https://example.com/ai-agents-{self.calls}"],
                 confidence=0.65,
                 source_type="web_search",
             )
@@ -320,16 +350,31 @@ def test_search_response_includes_agent_trace() -> None:
 
     assert response.status_code == 200
     data = response.json()
-    assert data["agent_trace"] == [
-        {
-            "agent_name": "finance",
-            "status": "success",
-            "latency_ms": data["agent_trace"][0]["latency_ms"],
-            "result_count": 1,
-            "error": None,
-        }
-    ]
+    assert data["agent_trace"][0]["agent_name"] == "finance"
+    assert data["agent_trace"][0]["status"] == "success"
+    assert data["agent_trace"][0]["result_count"] == 1
+    assert data["agent_trace"][0]["error"] is None
+    assert data["agent_trace"][0]["cache_hit"] is False
     assert data["agent_trace"][0]["latency_ms"] >= 0
+
+
+def test_repeated_web_search_query_uses_cache_on_second_call() -> None:
+    routes.local_rag_service = FakeLocalRAGService(has_documents=False)
+    agent = CountingWebSearchAgent()
+    routes.web_search_agent = agent
+
+    first = client.post("/search", json={"query": "Search the latest news about AI agents"})
+    second = client.post("/search", json={"query": "Search the latest news about AI agents"})
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    first_data = first.json()
+    second_data = second.json()
+    assert agent.calls == 1
+    assert first_data["agent_trace"][0]["cache_hit"] is False
+    assert second_data["agent_trace"][0]["cache_hit"] is True
+    assert second_data["agent_trace"][0]["cache_key"] == first_data["agent_trace"][0]["cache_key"]
+    assert second_data["agent_results"][0]["url"] == "https://example.com/ai-agents-1"
 
 
 def test_hybrid_search_keeps_local_result_when_web_search_raises() -> None:

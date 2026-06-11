@@ -2,7 +2,7 @@
 
 Agentic-RAG Intelligent Search Engine scaffold.
 
-Phase 5 includes:
+Phase 6 includes:
 
 - FastAPI backend
 - `/health`, `/search`, and `/upload` endpoints
@@ -16,11 +16,12 @@ Phase 5 includes:
 - Async parallel execution for multi-agent queries
 - Per-agent timeout handling and partial results
 - Agent execution trace metadata
+- Local file cache with source-specific TTLs
 - Pydantic schemas
 - Streamlit frontend
 - Basic pytest tests
 
-Phase 5 adds concurrent multi-agent execution on top of Local RAG, routing, web search, weather, finance, maps, and navigation. Later phases will add image search, cache, evaluation, Docker, and LLM-based answer synthesis.
+Phase 6 adds a local TTL cache on top of Local RAG, routing, web search, weather, finance, maps, navigation, and async execution. Later phases will add image search, evaluation, Docker, authentication, and LLM-based answer synthesis.
 
 ## Setup
 
@@ -54,6 +55,7 @@ python -m uvicorn backend.main:app --reload
 The API will be available at `http://localhost:8000`.
 
 Uploaded files are stored under `data/uploads/`. The ChromaDB vector store is stored under `data/chroma/chromadb/`.
+Cached external-agent responses are stored under `data/cache/`.
 
 ## Run Frontend
 
@@ -110,6 +112,7 @@ The `/search` response includes `agent_trace`, where each item shows:
 - `latency_ms`
 - `result_count`
 - `error`
+- `cache_hit`
 
 Example hybrid query:
 
@@ -118,6 +121,28 @@ According to the uploaded document and latest web search, what are future improv
 ```
 
 Expected behavior: Local RAG and Web Search are selected and executed in parallel. If web search fails or times out, Local RAG evidence is still returned, and the web search trace item explains the failure.
+
+## Cache Layer
+
+Phase 6 adds a demo-friendly local file cache for external agents. It stores JSON cache entries under `data/cache/`, which is ignored by git and should not be committed. Cache keys are stable SHA-256 hashes built from the source name, cleaned query, and safe parameters such as ticker, location, or route endpoints. API keys and secrets are never included in cache keys or cache files.
+
+Default TTLs:
+
+- `web_search`: 1800 seconds
+- `weather`: 900 seconds
+- `finance`: 300 seconds
+- `maps`: 86400 seconds
+- `navigation`: 86400 seconds
+- `local_rag`: not cached by default
+
+Repeated external-agent queries should return faster after the first request. The `agent_trace` table in the frontend shows `cache_hit` plus a safe cache key hash. To force a fresh provider call, enable the `Bypass cache` checkbox in the frontend or send:
+
+```json
+{
+  "query": "Search the latest news about Nvidia",
+  "bypass_cache": true
+}
+```
 
 ## Web Search Agent
 

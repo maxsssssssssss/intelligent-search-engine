@@ -1,7 +1,9 @@
 import asyncio
 import time
 
+from backend.schemas import AgentResult
 from backend.services.agent_executor import AgentExecutor
+from backend.services.cache_service import CacheService
 
 
 def test_executor_runs_multiple_mock_agents_concurrently() -> None:
@@ -92,3 +94,133 @@ def test_executor_marks_missing_agent_as_skipped() -> None:
     assert outcomes[0].status == "skipped"
     assert outcomes[0].trace.status == "skipped"
     assert "No agent is implemented" in outcomes[0].trace.error
+
+
+def test_executor_uses_cache_on_repeated_external_query(tmp_path) -> None:
+    executor = AgentExecutor(timeout_seconds=1.0)
+    cache = CacheService(cache_dir=tmp_path / "cache")
+    calls = {"count": 0}
+
+    def web_agent() -> list[AgentResult]:
+        calls["count"] += 1
+        return [
+            AgentResult(
+                agent_name="web_search",
+                content="AI news",
+                sources=["https://example.com/ai"],
+                confidence=0.8,
+                source_type="web_search",
+                title="AI news",
+                snippet="AI agents are in the news.",
+                url="https://example.com/ai",
+            )
+        ]
+
+    contexts = {"web_search": {"query": "latest news ai", "params": {"topic": "ai"}}}
+
+    first = asyncio.run(
+        executor.run(
+            ["web_search"],
+            {"web_search": web_agent},
+            cache_service=cache,
+            cache_contexts=contexts,
+        )
+    )
+    second = asyncio.run(
+        executor.run(
+            ["web_search"],
+            {"web_search": web_agent},
+            cache_service=cache,
+            cache_contexts=contexts,
+        )
+    )
+
+    assert calls["count"] == 1
+    assert first[0].trace.cache_hit is False
+    assert second[0].trace.cache_hit is True
+    assert second[0].result[0].url == "https://example.com/ai"
+    assert second[0].trace.cache_key == first[0].trace.cache_key
+
+
+def test_executor_bypass_cache_refreshes_cached_external_query(tmp_path) -> None:
+    executor = AgentExecutor(timeout_seconds=1.0)
+    cache = CacheService(cache_dir=tmp_path / "cache")
+    calls = {"count": 0}
+
+    def finance_agent() -> list[AgentResult]:
+        calls["count"] += 1
+        return [
+            AgentResult(
+                agent_name="finance",
+                content=f"Quote call {calls['count']}",
+                sources=["https://finance.example.com"],
+                confidence=0.8,
+                source_type="finance",
+                snippet=f"Quote call {calls['count']}",
+            )
+        ]
+
+    contexts = {"finance": {"query": "NVDA", "params": {"ticker": "NVDA"}}}
+    asyncio.run(
+        executor.run(
+            ["finance"],
+            {"finance": finance_agent},
+            cache_service=cache,
+            cache_contexts=contexts,
+        )
+    )
+    refreshed = asyncio.run(
+        executor.run(
+            ["finance"],
+            {"finance": finance_agent},
+            cache_service=cache,
+            cache_contexts=contexts,
+            bypass_cache=True,
+        )
+    )
+
+    assert calls["count"] == 2
+    assert refreshed[0].trace.cache_hit is False
+    assert refreshed[0].result[0].content == "Quote call 2"
+
+
+def test_executor_does_not_cache_failed_agent_result(tmp_path) -> None:
+    executor = AgentExecutor(timeout_seconds=1.0)
+    cache = CacheService(cache_dir=tmp_path / "cache")
+    calls = {"count": 0}
+
+    def failing_web_agent() -> list[AgentResult]:
+        calls["count"] += 1
+        return [
+            AgentResult(
+                agent_name="web_search",
+                content="Web failed",
+                sources=[],
+                confidence=0.0,
+                source_type="web_search",
+                error="provider unavailable",
+            )
+        ]
+
+    contexts = {"web_search": {"query": "latest news ai", "params": {}}}
+
+    first = asyncio.run(
+        executor.run(
+            ["web_search"],
+            {"web_search": failing_web_agent},
+            cache_service=cache,
+            cache_contexts=contexts,
+        )
+    )
+    second = asyncio.run(
+        executor.run(
+            ["web_search"],
+            {"web_search": failing_web_agent},
+            cache_service=cache,
+            cache_contexts=contexts,
+        )
+    )
+
+    assert calls["count"] == 2
+    assert first[0].trace.cache_hit is False
+    assert second[0].trace.cache_hit is False

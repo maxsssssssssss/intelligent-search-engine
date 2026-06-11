@@ -4,14 +4,15 @@ from time import perf_counter
 from fastapi import APIRouter, File, HTTPException, UploadFile
 
 from backend.schemas import SearchRequest, SearchResponse, UploadResponse
-from backend.agents.finance_agent import FinanceAgent
-from backend.agents.maps_agent import MapsAgent
-from backend.agents.navigation_agent import NavigationAgent
-from backend.agents.weather_agent import WeatherAgent
-from backend.agents.web_search_agent import WebSearchAgent
+from backend.agents.finance_agent import FinanceAgent, extract_ticker
+from backend.agents.maps_agent import MapsAgent, extract_place_query
+from backend.agents.navigation_agent import NavigationAgent, extract_route
+from backend.agents.weather_agent import WeatherAgent, extract_location, extract_target_date
+from backend.agents.web_search_agent import WebSearchAgent, clean_search_query
 from backend.config import load_environment
 from backend.rag.local_rag import LocalRAGService
 from backend.services.agent_executor import AgentExecutor
+from backend.services.cache_service import CacheService
 from backend.services.router import route_query
 
 load_environment()
@@ -24,6 +25,7 @@ finance_agent = FinanceAgent()
 maps_agent = MapsAgent()
 navigation_agent = NavigationAgent()
 agent_executor = AgentExecutor()
+cache_service = CacheService()
 logger = logging.getLogger(__name__)
 
 
@@ -47,7 +49,14 @@ async def search(request: SearchRequest) -> SearchResponse:
     selected_sources = [source for source in routing.selected_sources if source != "hybrid"]
     handlers = _agent_handlers(request.query)
     skipped = _skipped_sources(selected_sources)
-    outcomes = await agent_executor.run(selected_sources, handlers, skipped=skipped)
+    outcomes = await agent_executor.run(
+        selected_sources,
+        handlers,
+        skipped=skipped,
+        cache_service=cache_service,
+        cache_contexts=_agent_cache_contexts(request.query, selected_sources),
+        bypass_cache=request.bypass_cache,
+    )
 
     answer_parts, all_sources, agent_results, retrieved_chunks = _build_response_parts(outcomes)
     agent_trace = [outcome.trace for outcome in outcomes]
@@ -139,6 +148,44 @@ def _agent_handlers(query: str) -> dict:
     if local_rag_service.has_documents():
         handlers["local_rag"] = lambda: local_rag_service.search(query)
     return handlers
+
+
+def _agent_cache_contexts(query: str, selected_sources: list[str]) -> dict[str, dict]:
+    contexts: dict[str, dict] = {}
+
+    if "web_search" in selected_sources:
+        contexts["web_search"] = {"query": clean_search_query(query), "params": {}}
+
+    if "weather" in selected_sources:
+        location = extract_location(query)
+        target_date = extract_target_date(query).isoformat()
+        contexts["weather"] = {
+            "query": location or query,
+            "params": {"location": location, "date": target_date},
+        }
+
+    if "finance" in selected_sources:
+        ticker = extract_ticker(query)
+        contexts["finance"] = {
+            "query": ticker or query,
+            "params": {"ticker": ticker},
+        }
+
+    if "maps" in selected_sources:
+        place_type, location = extract_place_query(query)
+        contexts["maps"] = {
+            "query": f"{place_type} near {location}" if location else query,
+            "params": {"place_type": place_type, "location": location},
+        }
+
+    if "navigation" in selected_sources:
+        origin, destination = extract_route(query)
+        contexts["navigation"] = {
+            "query": f"{origin} to {destination}" if origin and destination else query,
+            "params": {"origin": origin, "destination": destination},
+        }
+
+    return contexts
 
 
 def _skipped_sources(selected_sources: list[str]) -> dict[str, str]:

@@ -100,6 +100,8 @@ def agent_trace_rows(agent_trace: Any) -> list[dict[str, Any]]:
             {
                 "Agent": item.get("agent_name", ""),
                 "Status": item.get("status", ""),
+                "Cache hit": item.get("cache_hit", False),
+                "Cache key": item.get("cache_key") or "",
                 "Latency ms": item.get("latency_ms", ""),
                 "Result count": item.get("result_count", ""),
                 "Error": item.get("error") or "",
@@ -148,11 +150,15 @@ def upload_file() -> None:
     st.session_state.pop("upload_error", None)
 
 
-def run_search(query: str) -> None:
+def run_search(query: str, bypass_cache: bool = False) -> None:
     with st.spinner("Searching selected agents..."):
         started_at = perf_counter()
         try:
-            response = requests.post(SEARCH_URL, json={"query": query}, timeout=60)
+            response = requests.post(
+                SEARCH_URL,
+                json={"query": query, "bypass_cache": bypass_cache},
+                timeout=60,
+            )
             frontend_latency_ms = round((perf_counter() - started_at) * 1000, 2)
             response.raise_for_status()
         except requests.Timeout as exc:
@@ -279,10 +285,11 @@ with st.sidebar:
 
 st.header("Search")
 query = st.text_input("Search query")
+bypass_cache = st.checkbox("Bypass cache", value=False)
 
 if st.button("Search", type="primary"):
     cleaned_query = query.strip()
     if cleaned_query:
-        run_search(cleaned_query)
+        run_search(cleaned_query, bypass_cache=bypass_cache)
     else:
         st.warning("Enter a search query.")

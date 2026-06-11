@@ -6,6 +6,7 @@ from time import perf_counter
 from typing import Any
 
 from backend.schemas import AgentResult, AgentTrace
+from backend.services.cache_service import CacheLookup, CacheService
 
 
 AgentHandler = Callable[[], Any]
@@ -28,8 +29,12 @@ class AgentExecutor:
         selected_sources: list[str],
         handlers: dict[str, AgentHandler],
         skipped: dict[str, str] | None = None,
+        cache_service: CacheService | None = None,
+        cache_contexts: dict[str, dict[str, Any]] | None = None,
+        bypass_cache: bool = False,
     ) -> list[AgentExecutionOutcome]:
         skipped = skipped or {}
+        cache_contexts = cache_contexts or {}
         concrete_sources = _unique_sources(source for source in selected_sources if source != "hybrid")
         outcomes: list[AgentExecutionOutcome] = []
         tasks = []
@@ -42,15 +47,52 @@ class AgentExecutor:
             if handler is None:
                 outcomes.append(_skipped_outcome(source, "No agent is implemented for this source."))
                 continue
-            tasks.append(asyncio.create_task(self._run_one(source, handler)))
+            tasks.append(
+                asyncio.create_task(
+                    self._run_one(
+                        source,
+                        handler,
+                        cache_service=cache_service,
+                        cache_context=cache_contexts.get(source),
+                        bypass_cache=bypass_cache,
+                    )
+                )
+            )
 
         if tasks:
             outcomes.extend(await asyncio.gather(*tasks))
 
         return outcomes
 
-    async def _run_one(self, source: str, handler: AgentHandler) -> AgentExecutionOutcome:
+    async def _run_one(
+        self,
+        source: str,
+        handler: AgentHandler,
+        cache_service: CacheService | None = None,
+        cache_context: dict[str, Any] | None = None,
+        bypass_cache: bool = False,
+    ) -> AgentExecutionOutcome:
         started_at = perf_counter()
+        cache_lookup = _cache_lookup(source, cache_service, cache_context, bypass_cache)
+        if cache_lookup and cache_lookup.cache_hit:
+            result = _deserialize_cached_result(cache_lookup.value)
+            latency_ms = _elapsed_ms(started_at)
+            return AgentExecutionOutcome(
+                source=source,
+                status="success",
+                result=result,
+                trace=AgentTrace(
+                    agent_name=source,
+                    status="success",
+                    latency_ms=latency_ms,
+                    result_count=_result_count(result),
+                    cache_hit=True,
+                    cache_key=cache_lookup.cache_key,
+                    ttl_seconds=cache_lookup.ttl_seconds,
+                    cached_at=cache_lookup.cached_at,
+                ),
+            )
+
         try:
             result = await asyncio.wait_for(_call_handler(handler), timeout=self.timeout_seconds)
         except asyncio.TimeoutError:
@@ -66,6 +108,9 @@ class AgentExecutor:
                     latency_ms=latency_ms,
                     result_count=1,
                     error="timeout",
+                    cache_hit=False,
+                    cache_key=cache_lookup.cache_key if cache_lookup else None,
+                    ttl_seconds=cache_lookup.ttl_seconds if cache_lookup else None,
                 ),
             )
         except Exception as exc:
@@ -82,7 +127,18 @@ class AgentExecutor:
                     latency_ms=latency_ms,
                     result_count=1,
                     error=error,
+                    cache_hit=False,
+                    cache_key=cache_lookup.cache_key if cache_lookup else None,
+                    ttl_seconds=cache_lookup.ttl_seconds if cache_lookup else None,
                 ),
+            )
+
+        if cache_lookup and cache_service and _is_cacheable_success(result):
+            cache_lookup = cache_service.set(
+                source,
+                cache_context["query"],
+                _serialize_cached_result(result),
+                params=cache_context.get("params"),
             )
 
         latency_ms = _elapsed_ms(started_at)
@@ -95,6 +151,10 @@ class AgentExecutor:
                 status="success",
                 latency_ms=latency_ms,
                 result_count=_result_count(result),
+                cache_hit=False,
+                cache_key=cache_lookup.cache_key if cache_lookup else None,
+                ttl_seconds=cache_lookup.ttl_seconds if cache_lookup else None,
+                cached_at=cache_lookup.cached_at if cache_lookup else None,
             ),
         )
 
@@ -137,6 +197,59 @@ def _error_agent_result(source: str, error: str, status: str, latency_ms: float)
             latency_ms=latency_ms,
         )
     ]
+
+
+def _cache_lookup(
+    source: str,
+    cache_service: CacheService | None,
+    cache_context: dict[str, Any] | None,
+    bypass_cache: bool,
+) -> CacheLookup | None:
+    if not cache_service or not cache_context:
+        return None
+    if not cache_service.is_cacheable_source(source):
+        return None
+    query = cache_context.get("query")
+    if not isinstance(query, str) or not query.strip():
+        return None
+    params = cache_context.get("params")
+    if bypass_cache:
+        return cache_service.metadata_for(source, query, params=params)
+    return cache_service.get(source, query, params=params)
+
+
+def _serialize_cached_result(result: Any) -> Any:
+    if isinstance(result, list):
+        return [
+            item.model_dump(mode="json") if isinstance(item, AgentResult) else item
+            for item in result
+        ]
+    if isinstance(result, AgentResult):
+        return result.model_dump(mode="json")
+    return result
+
+
+def _deserialize_cached_result(value: Any) -> Any:
+    if isinstance(value, list):
+        return [
+            AgentResult.model_validate(item)
+            if isinstance(item, dict) and "agent_name" in item
+            else item
+            for item in value
+        ]
+    if isinstance(value, dict) and "agent_name" in value:
+        return AgentResult.model_validate(value)
+    return value
+
+
+def _is_cacheable_success(result: Any) -> bool:
+    if isinstance(result, list):
+        if not result:
+            return False
+        return all(not getattr(item, "error", None) for item in result)
+    if isinstance(result, AgentResult):
+        return result.error is None
+    return result is not None
 
 
 def _result_count(result: Any) -> int:
