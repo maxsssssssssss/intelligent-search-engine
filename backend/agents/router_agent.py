@@ -11,7 +11,6 @@ SUPPORTED_SOURCES = {
     "maps",
     "navigation",
     "image_search",
-    "hybrid",
 }
 
 LOW_CONFIDENCE_THRESHOLD = 0.5
@@ -127,6 +126,7 @@ def route_query(query: str, indexed_documents_available: bool = False) -> Routin
         selected_sources = ["local_rag", "web_search"] if indexed_documents_available else ["web_search"]
         return RoutingResult(
             selected_sources=selected_sources,
+            routing_mode="fallback",
             confidence=0.35,
             fallback_source="web_search",
             reason="No strong deterministic routing rule matched; using fallback source.",
@@ -138,18 +138,21 @@ def route_query(query: str, indexed_documents_available: bool = False) -> Routin
     confidence = _confidence_for_matches(matches, normalized_query)
 
     if len(selected_sources) > 1:
-        selected_sources = ["hybrid", *selected_sources]
-        reason = f"Multiple routing intents matched: {', '.join(selected_sources[1:])}."
+        routing_mode = "hybrid"
+        reason = f"Multiple routing intents matched: {', '.join(selected_sources)}."
     else:
+        routing_mode = "single"
         reason = f"Keyword routing matched {selected_sources[0]} intent."
 
     fallback_source = "web_search"
     if confidence < LOW_CONFIDENCE_THRESHOLD:
         selected_sources = ["local_rag", "web_search"] if indexed_documents_available else ["web_search"]
+        routing_mode = "fallback"
         reason = "Routing confidence was low; using fallback source."
 
     return RoutingResult(
         selected_sources=selected_sources,
+        routing_mode=routing_mode,
         confidence=confidence,
         fallback_source=fallback_source,
         reason=reason,

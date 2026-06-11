@@ -93,7 +93,7 @@ def test_executor_marks_missing_agent_as_skipped() -> None:
     assert outcomes[0].source == "image_search"
     assert outcomes[0].status == "skipped"
     assert outcomes[0].trace.status == "skipped"
-    assert "No agent is implemented" in outcomes[0].trace.error
+    assert outcomes[0].trace.error == "image_search is planned but not implemented"
 
 
 def test_executor_uses_cache_on_repeated_external_query(tmp_path) -> None:

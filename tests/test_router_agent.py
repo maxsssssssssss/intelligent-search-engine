@@ -5,6 +5,7 @@ def test_local_document_query_routes_to_local_rag() -> None:
     result = route_query("Summarize my uploaded notes")
 
     assert result.selected_sources == ["local_rag"]
+    assert result.routing_mode == "single"
     assert result.fallback_source == "web_search"
     assert result.confidence > 0.5
 
@@ -54,16 +55,20 @@ def test_latest_news_query_routes_to_web_search() -> None:
 def test_mixed_query_routes_to_hybrid_and_multiple_sources() -> None:
     result = route_query("Latest weather news according to my uploaded notes")
 
-    assert result.selected_sources[0] == "hybrid"
+    assert result.routing_mode == "hybrid"
+    assert "hybrid" not in result.selected_sources
+    assert "hybrid" not in result.selected_agents
     assert "local_rag" in result.selected_sources
     assert "weather" in result.selected_sources
     assert "web_search" in result.selected_sources
+    assert result.selected_agents == result.selected_sources
 
 
 def test_low_confidence_query_uses_web_search_fallback_without_documents() -> None:
     result = route_query("explain this", indexed_documents_available=False)
 
     assert result.selected_sources == ["web_search"]
+    assert result.routing_mode == "fallback"
     assert result.fallback_source == "web_search"
     assert result.confidence < 0.5
 
@@ -72,5 +77,14 @@ def test_low_confidence_query_uses_local_and_web_fallback_with_documents() -> No
     result = route_query("explain this", indexed_documents_available=True)
 
     assert result.selected_sources == ["local_rag", "web_search"]
+    assert result.routing_mode == "fallback"
     assert result.fallback_source == "web_search"
     assert result.confidence < 0.5
+
+
+def test_hybrid_finance_web_routing_uses_concrete_sources_only() -> None:
+    result = route_query("Search the latest news about Nvidia and tell me Nvidia's current stock price.")
+
+    assert result.routing_mode == "hybrid"
+    assert result.selected_sources == ["finance", "web_search"]
+    assert result.selected_agents == ["finance", "web_search"]

@@ -7,6 +7,7 @@ from backend.schemas import SearchRequest, SearchResponse, UploadResponse
 from backend.agents.finance_agent import FinanceAgent, extract_ticker
 from backend.agents.maps_agent import MapsAgent, extract_place_query
 from backend.agents.navigation_agent import NavigationAgent, extract_route
+from backend.agents.synthesis_agent import SynthesisAgent
 from backend.agents.weather_agent import WeatherAgent, extract_location, extract_target_date
 from backend.agents.web_search_agent import WebSearchAgent, clean_search_query
 from backend.config import load_environment
@@ -24,6 +25,7 @@ weather_agent = WeatherAgent()
 finance_agent = FinanceAgent()
 maps_agent = MapsAgent()
 navigation_agent = NavigationAgent()
+synthesis_agent = SynthesisAgent()
 agent_executor = AgentExecutor()
 cache_service = CacheService()
 logger = logging.getLogger(__name__)
@@ -58,34 +60,31 @@ async def search(request: SearchRequest) -> SearchResponse:
         bypass_cache=request.bypass_cache,
     )
 
-    answer_parts, all_sources, agent_results, retrieved_chunks = _build_response_parts(outcomes)
+    _answer_parts, all_sources, agent_results, retrieved_chunks = _build_response_parts(outcomes)
     agent_trace = [outcome.trace for outcome in outcomes]
     used_agents = [outcome.source for outcome in outcomes]
-    if answer_parts:
-        return SearchResponse(
-            query=request.query,
-            answer="\n\n".join(answer_parts),
-            routing=routing,
-            routing_result=routing,
-            agent_results=agent_results,
-            sources=_dedupe_strings(all_sources),
-            used_agents=used_agents,
-            latency_ms=round((perf_counter() - started_at) * 1000, 2),
-            retrieved_chunks=retrieved_chunks,
-            agent_trace=agent_trace,
-        )
-
+    sources = _dedupe_strings(all_sources)
+    synthesis = synthesis_agent.synthesize(
+        original_query=request.query,
+        routing_result=routing,
+        retrieved_chunks=retrieved_chunks,
+        agent_results=agent_results,
+        agent_trace=agent_trace,
+        sources=sources,
+        used_agents=used_agents,
+    )
     return SearchResponse(
         query=request.query,
-        answer=_mock_answer_for_sources(selected_sources),
+        answer=synthesis.answer or _mock_answer_for_sources(selected_sources),
         routing=routing,
         routing_result=routing,
         agent_results=agent_results,
-        sources=[],
+        sources=sources,
         used_agents=used_agents,
         latency_ms=round((perf_counter() - started_at) * 1000, 2),
-        retrieved_chunks=[],
+        retrieved_chunks=retrieved_chunks,
         agent_trace=agent_trace,
+        synthesis_metadata=synthesis.metadata,
     )
 
 

@@ -45,7 +45,7 @@ class AgentExecutor:
                 continue
             handler = handlers.get(source)
             if handler is None:
-                outcomes.append(_skipped_outcome(source, "No agent is implemented for this source."))
+                outcomes.append(_skipped_outcome(source, _missing_agent_reason(source)))
                 continue
             tasks.append(
                 asyncio.create_task(
@@ -182,6 +182,12 @@ def _skipped_outcome(source: str, reason: str) -> AgentExecutionOutcome:
             error=reason,
         ),
     )
+
+
+def _missing_agent_reason(source: str) -> str:
+    if source == "image_search":
+        return "image_search is planned but not implemented"
+    return "No agent is implemented for this source."
 
 
 def _error_agent_result(source: str, error: str, status: str, latency_ms: float) -> list[AgentResult]:

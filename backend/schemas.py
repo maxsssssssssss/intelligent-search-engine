@@ -15,6 +15,7 @@ class SearchRequest(BaseModel):
 
 class RoutingResult(BaseModel):
     selected_sources: list[str]
+    routing_mode: str = "single"
     confidence: float = Field(..., ge=0.0, le=1.0)
     fallback_source: str
     reason: str
@@ -24,7 +25,7 @@ class RoutingResult(BaseModel):
     @computed_field
     @property
     def selected_agents(self) -> list[str]:
-        return self.selected_sources
+        return [source for source in self.selected_sources if source != "hybrid"]
 
 
 class AgentResult(BaseModel):
@@ -55,6 +56,16 @@ class AgentTrace(BaseModel):
     cached_at: float | None = None
 
 
+class SynthesisMetadata(BaseModel):
+    synthesis_mode: str = "deterministic"
+    provider: str = "local"
+    model: str = "deterministic"
+    used_sources_count: int = 0
+    fallback_used: bool = False
+    warnings: list[str] = Field(default_factory=list)
+    error: str | None = None
+
+
 class RetrievedChunk(BaseModel):
     text: str
     metadata: dict[str, str | int | float | bool] = Field(default_factory=dict)
@@ -72,6 +83,7 @@ class SearchResponse(BaseModel):
     latency_ms: float = 0.0
     retrieved_chunks: list[RetrievedChunk] = Field(default_factory=list)
     agent_trace: list[AgentTrace] = Field(default_factory=list)
+    synthesis_metadata: SynthesisMetadata = Field(default_factory=SynthesisMetadata)
 
 
 class UploadResponse(BaseModel):

@@ -2,7 +2,7 @@
 
 Agentic-RAG Intelligent Search Engine scaffold.
 
-Phase 6 includes:
+Phase 7 includes:
 
 - FastAPI backend
 - `/health`, `/search`, and `/upload` endpoints
@@ -17,11 +17,13 @@ Phase 6 includes:
 - Per-agent timeout handling and partial results
 - Agent execution trace metadata
 - Local file cache with source-specific TTLs
+- Synthesis Agent for source-grounded final answers
+- Optional DeepSeek synthesis mode with deterministic fallback
 - Pydantic schemas
 - Streamlit frontend
 - Basic pytest tests
 
-Phase 6 adds a local TTL cache on top of Local RAG, routing, web search, weather, finance, maps, navigation, and async execution. Later phases will add image search, evaluation, Docker, authentication, and LLM-based answer synthesis.
+Phase 7 adds source-grounded answer synthesis on top of Local RAG, routing, web search, weather, finance, maps, navigation, async execution, and caching. Later phases will add image search, evaluation, Docker, and authentication.
 
 ## Setup
 
@@ -42,6 +44,10 @@ ALPHA_VANTAGE_API_KEY=your-alpha-vantage-key
 GEOAPIFY_API_KEY=your-geoapify-key
 WEATHER_PROVIDER=open_meteo
 RAG_ALLOW_MODEL_DOWNLOAD=false
+SYNTHESIS_MODE=deterministic
+DEEPSEEK_API_KEY=
+DEEPSEEK_BASE_URL=https://api.deepseek.com
+DEEPSEEK_MODEL=deepseek-v4-flash
 ```
 
 Do not commit `.env`; it is ignored by git. Restart the backend after changing `.env` so the agents pick up the new values.
@@ -86,7 +92,11 @@ The router is deterministic and rule-based. It returns:
 - `rewritten_query`
 - `required_params`
 
-Supported source labels are `local_rag`, `web_search`, `weather`, `finance`, `maps`, `navigation`, `image_search`, and `hybrid`.
+Implemented concrete agents are `local_rag`, `web_search`, `weather`, `finance`, `maps`, `navigation`, and `synthesis_agent`.
+
+`hybrid` is a routing mode, not an agent or concrete source. For multi-intent queries, `routing_mode` is `hybrid` and `selected_sources` contains only concrete sources such as `finance` and `web_search`.
+
+`image_search` may be recognized by the router, but Image Search is planned and not currently implemented. If selected, it is returned as a skipped trace item.
 
 Example queries:
 
@@ -99,7 +109,7 @@ Example queries:
 - `Latest news about electric vehicles` -> `web_search`
 - `Latest weather news according to my uploaded notes` -> `hybrid`
 
-Local RAG, Web Search, Weather, Finance, Maps, and Navigation are implemented. Image search remains planned for a later phase.
+Local RAG, Web Search, Weather, Finance, Maps, Navigation, and Synthesis are implemented. Image search remains planned for a later phase.
 
 ## Async Agent Execution
 
@@ -143,6 +153,59 @@ Repeated external-agent queries should return faster after the first request. Th
   "bypass_cache": true
 }
 ```
+
+## Synthesis Agent
+
+Phase 7 adds a Synthesis Agent that turns retrieved chunks and agent results into a cleaner final answer. The final answer is source-grounded: it only uses `retrieved_chunks`, `agent_results`, `agent_trace`, and `sources`.
+
+Default deterministic mode works without API keys:
+
+- Separates uploaded document findings from live API/tool findings.
+- Summarizes web results instead of concatenating raw snippets.
+- Presents finance, weather, maps, and navigation results in focused sections.
+- Mentions failed, timed-out, skipped, or unavailable sources briefly.
+- Does not invent facts or claim failed sources returned information.
+
+Optional DeepSeek mode can be enabled with:
+
+```env
+SYNTHESIS_MODE=deepseek
+DEEPSEEK_API_KEY=your-deepseek-key
+DEEPSEEK_BASE_URL=https://api.deepseek.com
+DEEPSEEK_MODEL=deepseek-v4-flash
+```
+
+`DEEPSEEK_MODEL=deepseek-v4-pro` can be used for stronger synthesis if your account supports it. If the DeepSeek key is missing, the API call fails, times out, or returns an empty answer, the system automatically falls back to deterministic synthesis. API keys are never included in responses or synthesis metadata.
+
+The `/search` response includes `synthesis_metadata`:
+
+- `synthesis_mode`
+- `provider`
+- `model`
+- `used_sources_count`
+- `fallback_used`
+- `warnings`
+- `error`
+
+Demo queries:
+
+```text
+Search the latest news about Nvidia and tell me Nvidia's current stock price.
+```
+
+Expected: finance quote is included; web findings are summarized if available; failed web search is listed under unavailable sources.
+
+```text
+According to the uploaded document and latest web search, what are future improvements for AI agents?
+```
+
+Expected: uploaded document findings and web findings appear in separate sections.
+
+```text
+Find restaurants near Princeton and give me driving directions from Edison NJ to Princeton.
+```
+
+Expected: maps and navigation results are combined cleanly, or API-key fallback messages are shown under unavailable sources.
 
 ## Web Search Agent
 

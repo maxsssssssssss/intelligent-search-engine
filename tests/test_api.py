@@ -2,6 +2,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from backend.api import routes
+from backend.agents.synthesis_agent import SynthesisAgent
 from backend.main import app
 from backend.services.cache_service import CacheService
 
@@ -12,6 +13,7 @@ client = TestClient(app)
 @pytest.fixture(autouse=True)
 def isolate_route_cache(tmp_path):
     routes.cache_service = CacheService(cache_dir=tmp_path / "cache")
+    routes.synthesis_agent = SynthesisAgent(mode="deterministic")
     yield
 
 
@@ -212,7 +214,8 @@ def test_search_returns_mock_response() -> None:
     assert response.status_code == 200
     data = response.json()
     assert data["query"] == "What is the weather today?"
-    assert data["routing"]["selected_sources"][0] == "hybrid"
+    assert data["routing"]["routing_mode"] == "hybrid"
+    assert "hybrid" not in data["routing"]["selected_sources"]
     assert "weather" in data["routing"]["selected_agents"]
     assert "web_search" in data["routing_result"]["selected_sources"]
     assert data["routing_result"]["fallback_source"] == "web_search"
@@ -225,6 +228,21 @@ def test_search_returns_mock_response() -> None:
     assert {trace["status"] for trace in data["agent_trace"]} == {"success"}
 
 
+def test_image_search_query_is_marked_skipped() -> None:
+    routes.local_rag_service = FakeLocalRAGService(has_documents=False)
+
+    response = client.post("/search", json={"query": "Find a photo of the Golden Gate Bridge"})
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["routing_result"]["selected_sources"] == ["image_search"]
+    assert data["routing_result"]["routing_mode"] == "single"
+    assert data["agent_trace"][0]["agent_name"] == "image_search"
+    assert data["agent_trace"][0]["status"] == "skipped"
+    assert data["agent_trace"][0]["error"] == "image_search is planned but not implemented"
+    assert "Image search was unavailable" in data["answer"]
+
+
 def test_search_uses_local_rag_for_document_query() -> None:
     routes.local_rag_service = FakeLocalRAGService(has_documents=True)
     routes.web_search_agent = FakeWebSearchAgent()
@@ -232,13 +250,15 @@ def test_search_uses_local_rag_for_document_query() -> None:
 
     assert response.status_code == 200
     data = response.json()
-    assert data["answer"] == "Fake local answer for Summarize my uploaded notes"
+    assert "**Uploaded document findings**" in data["answer"]
+    assert "Local RAG evidence" in data["answer"]
     assert data["used_agents"] == ["local_rag"]
     assert data["routing_result"]["selected_sources"] == ["local_rag"]
     assert data["sources"] == ["notes.txt chunk 0"]
     assert data["retrieved_chunks"][0]["metadata"]["source_file"] == "notes.txt"
     assert data["agent_trace"][0]["agent_name"] == "local_rag"
     assert data["agent_trace"][0]["status"] == "success"
+    assert data["synthesis_metadata"]["synthesis_mode"] == "deterministic"
 
 
 def test_search_latest_news_query_uses_web_search() -> None:
@@ -253,7 +273,7 @@ def test_search_latest_news_query_uses_web_search() -> None:
     assert data["agent_results"][0]["agent_name"] == "web_search"
     assert data["agent_results"][0]["url"] == "https://example.com/ai-agents"
     assert data["sources"] == ["https://example.com/ai-agents"]
-    assert "top web search snippets" in data["answer"]
+    assert "**Web search findings**" in data["answer"]
 
 
 def test_search_weather_query_uses_weather_agent() -> None:
@@ -268,7 +288,7 @@ def test_search_weather_query_uses_weather_agent() -> None:
     assert data["agent_results"][0]["agent_name"] == "weather"
     assert data["agent_results"][0]["source_type"] == "weather"
     assert data["sources"] == ["https://api.open-meteo.com/v1/forecast"]
-    assert "Weather:" in data["answer"]
+    assert "**Weather result**" in data["answer"]
 
 
 def test_search_finance_query_uses_finance_agent() -> None:
@@ -283,7 +303,7 @@ def test_search_finance_query_uses_finance_agent() -> None:
     assert data["agent_results"][0]["agent_name"] == "finance"
     assert data["agent_results"][0]["source_type"] == "finance"
     assert data["sources"] == ["https://www.alphavantage.co/query"]
-    assert "Finance:" in data["answer"]
+    assert "**Finance result**" in data["answer"]
 
 
 def test_search_maps_query_uses_maps_agent() -> None:
@@ -298,7 +318,7 @@ def test_search_maps_query_uses_maps_agent() -> None:
     assert data["agent_results"][0]["agent_name"] == "maps"
     assert data["agent_results"][0]["source_type"] == "maps"
     assert data["sources"] == ["https://www.geoapify.com/places/?text=Nassau%20Grill"]
-    assert "Maps:" in data["answer"]
+    assert "**Maps result**" in data["answer"]
 
 
 def test_search_navigation_query_uses_navigation_agent() -> None:
@@ -313,7 +333,7 @@ def test_search_navigation_query_uses_navigation_agent() -> None:
     assert data["agent_results"][0]["agent_name"] == "navigation"
     assert data["agent_results"][0]["source_type"] == "navigation"
     assert data["sources"] == ["https://www.geoapify.com/routing-api/"]
-    assert "Navigation:" in data["answer"]
+    assert "**Navigation result**" in data["answer"]
 
 
 def test_search_web_search_failure_does_not_crash() -> None:
@@ -325,7 +345,8 @@ def test_search_web_search_failure_does_not_crash() -> None:
     assert response.status_code == 200
     data = response.json()
     assert data["agent_results"][0]["error"] == "network unavailable"
-    assert "Web search was attempted but failed" in data["answer"]
+    assert "**Unavailable sources**" in data["answer"]
+    assert "network unavailable" in data["answer"]
     assert data["agent_trace"][0]["status"] == "success"
 
 
@@ -339,7 +360,8 @@ def test_search_web_search_no_usable_results_does_not_include_sources() -> None:
     data = response.json()
     assert data["sources"] == []
     assert data["agent_results"][0]["error"] == "No usable web search results after filtering."
-    assert data["answer"] == "Web search did not return usable results for this query."
+    assert "**Unavailable sources**" in data["answer"]
+    assert "No usable web search results after filtering." in data["answer"]
 
 
 def test_search_response_includes_agent_trace() -> None:
@@ -350,6 +372,7 @@ def test_search_response_includes_agent_trace() -> None:
 
     assert response.status_code == 200
     data = response.json()
+    assert "synthesis_metadata" in data
     assert data["agent_trace"][0]["agent_name"] == "finance"
     assert data["agent_trace"][0]["status"] == "success"
     assert data["agent_trace"][0]["result_count"] == 1
@@ -390,8 +413,10 @@ def test_hybrid_search_keeps_local_result_when_web_search_raises() -> None:
     data = response.json()
     trace_by_agent = {trace["agent_name"]: trace for trace in data["agent_trace"]}
 
-    assert "Fake local answer" in data["answer"]
-    assert "Web search was attempted but failed" in data["answer"]
+    assert "**Uploaded document findings**" in data["answer"]
+    assert "Local RAG evidence" in data["answer"]
+    assert "**Unavailable sources**" in data["answer"]
+    assert "web provider exploded" in data["answer"]
     assert data["retrieved_chunks"][0]["text"] == "Local RAG evidence."
     assert trace_by_agent["local_rag"]["status"] == "success"
     assert trace_by_agent["web_search"]["status"] == "error"
@@ -411,8 +436,9 @@ def test_hybrid_finance_and_web_keeps_finance_result_when_web_has_no_usable_resu
     assert response.status_code == 200
     data = response.json()
 
-    assert "Finance:" in data["answer"]
-    assert "Web search did not return usable results for this query." in data["answer"]
+    assert "**Finance result**" in data["answer"]
+    assert "**Unavailable sources**" in data["answer"]
+    assert "No usable web search results after filtering." in data["answer"]
     assert {result["agent_name"] for result in data["agent_results"]} == {"finance", "web_search"}
     assert "finance" in data["used_agents"]
     assert "web_search" in data["used_agents"]

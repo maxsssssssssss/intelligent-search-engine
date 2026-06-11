@@ -4,6 +4,8 @@ from typing import Any
 import requests
 import streamlit as st
 
+from frontend.display_helpers import agent_trace_rows, source_rows
+
 
 API_BASE_URL = "http://127.0.0.1:8000"
 SEARCH_URL = f"{API_BASE_URL}/search"
@@ -42,12 +44,6 @@ def format_list(values: Any) -> str:
     return "None"
 
 
-def source_rows(sources: Any) -> list[dict[str, Any]]:
-    if not isinstance(sources, list):
-        return []
-    return [{"Label": source} for source in sources]
-
-
 def chunk_rows(chunks: Any) -> list[dict[str, Any]]:
     if not isinstance(chunks, list):
         return []
@@ -83,28 +79,6 @@ def agent_result_rows(agent_results: Any) -> list[dict[str, Any]]:
                 "URL": result.get("url") or "",
                 "Confidence": result.get("confidence", ""),
                 "Error": result.get("error") or "",
-            }
-        )
-    return rows
-
-
-def agent_trace_rows(agent_trace: Any) -> list[dict[str, Any]]:
-    if not isinstance(agent_trace, list):
-        return []
-
-    rows = []
-    for item in agent_trace:
-        if not isinstance(item, dict):
-            continue
-        rows.append(
-            {
-                "Agent": item.get("agent_name", ""),
-                "Status": item.get("status", ""),
-                "Cache hit": item.get("cache_hit", False),
-                "Cache key": item.get("cache_key") or "",
-                "Latency ms": item.get("latency_ms", ""),
-                "Result count": item.get("result_count", ""),
-                "Error": item.get("error") or "",
             }
         )
     return rows
@@ -180,9 +154,25 @@ def run_search(query: str, bypass_cache: bool = False) -> None:
     retrieved_chunks = data.get("retrieved_chunks", [])
     agent_results = data.get("agent_results", [])
     agent_trace = data.get("agent_trace", [])
+    synthesis_metadata = data.get("synthesis_metadata", {})
 
-    st.markdown("### Answer")
+    st.markdown("### Synthesized Answer")
     st.info(data.get("answer", "No answer returned."))
+
+    if isinstance(synthesis_metadata, dict):
+        with st.expander("Synthesis metadata", expanded=False):
+            meta_cols = st.columns(4)
+            meta_cols[0].write(f"Mode: {synthesis_metadata.get('synthesis_mode', 'unknown')}")
+            meta_cols[1].write(f"Provider: {synthesis_metadata.get('provider', 'unknown')}")
+            meta_cols[2].write(f"Model: {synthesis_metadata.get('model', 'unknown')}")
+            meta_cols[3].write(f"Fallback: {synthesis_metadata.get('fallback_used', False)}")
+            warnings = synthesis_metadata.get("warnings", [])
+            if warnings:
+                st.write("Warnings")
+                st.write(warnings)
+            if synthesis_metadata.get("error"):
+                st.error(synthesis_metadata["error"])
+            st.json(synthesis_metadata)
 
     col_sources, col_agents, col_latency = st.columns([2, 2, 1])
     col_sources.markdown("**Sources**")
@@ -213,7 +203,7 @@ def run_search(query: str, bypass_cache: bool = False) -> None:
         st.dataframe(trace_rows, use_container_width=True, hide_index=True)
 
     st.markdown("### Sources")
-    rows = source_rows(sources)
+    rows = source_rows(sources, agent_results)
     if rows:
         st.table(rows)
     else:
