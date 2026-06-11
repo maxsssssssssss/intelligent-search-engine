@@ -34,6 +34,17 @@ class AgentResult(BaseModel):
     source_type: str = "mock"
     score: float | None = None
     error: str | None = None
+    status: str | None = None
+    latency_ms: float | None = None
+    metadata: dict[str, str | int | float | bool | None] = Field(default_factory=dict)
+
+
+class AgentTrace(BaseModel):
+    agent_name: str
+    status: str
+    latency_ms: float
+    result_count: int = 0
+    error: str | None = None
 
 
 class RetrievedChunk(BaseModel):
@@ -52,6 +63,7 @@ class SearchResponse(BaseModel):
     used_agents: list[str] = Field(default_factory=list)
     latency_ms: float = 0.0
     retrieved_chunks: list[RetrievedChunk] = Field(default_factory=list)
+    agent_trace: list[AgentTrace] = Field(default_factory=list)
 
 
 class UploadResponse(BaseModel):

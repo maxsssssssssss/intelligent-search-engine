@@ -9,9 +9,12 @@ from backend.agents.maps_agent import MapsAgent
 from backend.agents.navigation_agent import NavigationAgent
 from backend.agents.weather_agent import WeatherAgent
 from backend.agents.web_search_agent import WebSearchAgent
+from backend.config import load_environment
 from backend.rag.local_rag import LocalRAGService
-from backend.services.mock_agents import run_mock_agents
+from backend.services.agent_executor import AgentExecutor
 from backend.services.router import route_query
+
+load_environment()
 
 router = APIRouter()
 local_rag_service = LocalRAGService()
@@ -20,6 +23,7 @@ weather_agent = WeatherAgent()
 finance_agent = FinanceAgent()
 maps_agent = MapsAgent()
 navigation_agent = NavigationAgent()
+agent_executor = AgentExecutor()
 logger = logging.getLogger(__name__)
 
 
@@ -29,7 +33,7 @@ def health() -> dict[str, str]:
 
 
 @router.post("/search", response_model=SearchResponse)
-def search(request: SearchRequest) -> SearchResponse:
+async def search(request: SearchRequest) -> SearchResponse:
     started_at = perf_counter()
     indexed_documents_available = (
         request.indexed_documents_available
@@ -41,65 +45,13 @@ def search(request: SearchRequest) -> SearchResponse:
         indexed_documents_available=indexed_documents_available,
     )
     selected_sources = [source for source in routing.selected_sources if source != "hybrid"]
-    should_use_local_rag = "local_rag" in selected_sources and local_rag_service.has_documents()
-    should_use_web_search = "web_search" in selected_sources
-    should_use_weather = "weather" in selected_sources
-    should_use_finance = "finance" in selected_sources
-    should_use_maps = "maps" in selected_sources
-    should_use_navigation = "navigation" in selected_sources
+    handlers = _agent_handlers(request.query)
+    skipped = _skipped_sources(selected_sources)
+    outcomes = await agent_executor.run(selected_sources, handlers, skipped=skipped)
 
-    answer_parts: list[str] = []
-    all_sources: list[str] = []
-    agent_results = []
-    retrieved_chunks = []
-    if should_use_local_rag:
-        rag_result = local_rag_service.search(request.query)
-        answer_parts.append(rag_result["answer"])
-        all_sources.extend(rag_result["sources"])
-        retrieved_chunks = rag_result["retrieved_chunks"]
-
-    if should_use_web_search:
-        web_results = web_search_agent.search(request.query)
-        agent_results.extend(web_results)
-        answer_parts.append(_build_web_search_answer(web_results))
-        all_sources.extend(_web_sources(web_results))
-
-    if should_use_weather:
-        weather_results = weather_agent.search(request.query)
-        agent_results.extend(weather_results)
-        answer_parts.append(_build_agent_answer("Weather", weather_results))
-        all_sources.extend(_agent_sources(weather_results))
-
-    if should_use_finance:
-        finance_results = finance_agent.search(request.query)
-        agent_results.extend(finance_results)
-        answer_parts.append(_build_agent_answer("Finance", finance_results))
-        all_sources.extend(_agent_sources(finance_results))
-
-    if should_use_maps:
-        maps_results = maps_agent.search(request.query)
-        agent_results.extend(maps_results)
-        answer_parts.append(_build_agent_answer("Maps", maps_results))
-        all_sources.extend(_agent_sources(maps_results))
-
-    if should_use_navigation:
-        navigation_results = navigation_agent.search(request.query)
-        agent_results.extend(navigation_results)
-        answer_parts.append(_build_agent_answer("Navigation", navigation_results))
-        all_sources.extend(_agent_sources(navigation_results))
-
-    planned_mock_sources = [
-        source
-        for source in selected_sources
-        if source not in {"local_rag", "web_search", "weather", "finance", "maps", "navigation"} and source in _planned_external_sources()
-    ]
-    if planned_mock_sources:
-        agent_results.extend(_mock_external_agent_results(request.query, planned_mock_sources))
-        answer_parts.append(_mock_answer_for_sources(planned_mock_sources))
-
-    if "local_rag" in selected_sources and not local_rag_service.has_documents():
-        answer_parts.append("Local RAG was selected, but no indexed documents are available yet. Upload a document first.")
-
+    answer_parts, all_sources, agent_results, retrieved_chunks = _build_response_parts(outcomes)
+    agent_trace = [outcome.trace for outcome in outcomes]
+    used_agents = [outcome.source for outcome in outcomes]
     if answer_parts:
         return SearchResponse(
             query=request.query,
@@ -108,9 +60,10 @@ def search(request: SearchRequest) -> SearchResponse:
             routing_result=routing,
             agent_results=agent_results,
             sources=_dedupe_strings(all_sources),
-            used_agents=routing.selected_sources,
+            used_agents=used_agents,
             latency_ms=round((perf_counter() - started_at) * 1000, 2),
             retrieved_chunks=retrieved_chunks,
+            agent_trace=agent_trace,
         )
 
     return SearchResponse(
@@ -120,9 +73,10 @@ def search(request: SearchRequest) -> SearchResponse:
         routing_result=routing,
         agent_results=agent_results,
         sources=[],
-        used_agents=routing.selected_sources,
+        used_agents=used_agents,
         latency_ms=round((perf_counter() - started_at) * 1000, 2),
         retrieved_chunks=[],
+        agent_trace=agent_trace,
     )
 
 
@@ -162,20 +116,8 @@ async def upload(file: UploadFile = File(...)) -> UploadResponse:
 
 def _planned_external_sources() -> set[str]:
     return {
-        "web_search",
-        "weather",
-        "finance",
-        "maps",
-        "navigation",
         "image_search",
     }
-
-
-def _mock_external_agent_results(query: str, sources: list[str]) -> list:
-    external_sources = [source for source in sources if source in _planned_external_sources()]
-    if not external_sources:
-        return []
-    return run_mock_agents(query, external_sources)
 
 
 def _mock_answer_for_sources(sources: list[str]) -> str:
@@ -184,6 +126,73 @@ def _mock_answer_for_sources(sources: list[str]) -> str:
         planned = ", ".join(external_sources)
         return f"Router selected {planned}. These sources are planned for a later phase and are mocked for now."
     return "No implemented source was available for this query."
+
+
+def _agent_handlers(query: str) -> dict:
+    handlers = {
+        "web_search": lambda: web_search_agent.search(query),
+        "weather": lambda: weather_agent.search(query),
+        "finance": lambda: finance_agent.search(query),
+        "maps": lambda: maps_agent.search(query),
+        "navigation": lambda: navigation_agent.search(query),
+    }
+    if local_rag_service.has_documents():
+        handlers["local_rag"] = lambda: local_rag_service.search(query)
+    return handlers
+
+
+def _skipped_sources(selected_sources: list[str]) -> dict[str, str]:
+    skipped: dict[str, str] = {}
+    if "local_rag" in selected_sources and not local_rag_service.has_documents():
+        skipped["local_rag"] = "No indexed documents are available. Upload a document first."
+    return skipped
+
+
+def _build_response_parts(outcomes: list) -> tuple[list[str], list[str], list, list]:
+    answer_parts: list[str] = []
+    all_sources: list[str] = []
+    agent_results = []
+    retrieved_chunks = []
+
+    for outcome in outcomes:
+        source = outcome.source
+        result = outcome.result
+
+        if outcome.status == "skipped":
+            answer_parts.append(f"{_source_label(source)} was skipped: {outcome.trace.error}")
+            continue
+
+        if source == "local_rag":
+            if outcome.status == "success" and isinstance(result, dict):
+                answer_parts.append(result["answer"])
+                all_sources.extend(result["sources"])
+                retrieved_chunks = result["retrieved_chunks"]
+            else:
+                answer_parts.append(f"Local RAG was unavailable: {outcome.trace.error}")
+            continue
+
+        if isinstance(result, list):
+            agent_results.extend(result)
+            if source == "web_search":
+                answer_parts.append(_build_web_search_answer(result))
+                all_sources.extend(_web_sources(result))
+            else:
+                answer_parts.append(_build_agent_answer(_source_label(source), result))
+                all_sources.extend(_agent_sources(result))
+
+    return answer_parts, all_sources, agent_results, retrieved_chunks
+
+
+def _source_label(source: str) -> str:
+    return {
+        "local_rag": "Local RAG",
+        "web_search": "Web search",
+        "weather": "Weather",
+        "finance": "Finance",
+        "maps": "Maps",
+        "navigation": "Navigation",
+        "image_search": "Image search",
+    }.get(source, source)
 
 
 def _build_web_search_answer(results: list) -> str:

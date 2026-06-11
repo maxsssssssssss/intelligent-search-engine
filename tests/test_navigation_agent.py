@@ -21,28 +21,52 @@ def test_navigation_agent_extracts_origin_and_destination() -> None:
 
 
 def test_navigation_agent_missing_api_key_returns_graceful_result() -> None:
-    agent = NavigationAgent(api_key="")
+    agent = NavigationAgent(api_key="", legacy_api_key="")
 
     results = agent.search("How do I drive from Princeton to New York?")
 
     assert len(results) == 1
     assert results[0].agent_name == "navigation"
     assert results[0].source_type == "navigation"
-    assert "OPENROUTESERVICE_API_KEY" in results[0].error
+    assert "GEOAPIFY_API_KEY" in results[0].error
 
 
-def test_navigation_agent_returns_normalized_output_with_mocked_http() -> None:
-    def fake_get(url, params=None, headers=None, timeout=20):
-        text = params["text"]
-        longitude = -74.0 if text == "Princeton" else -73.9
-        latitude = 40.3 if text == "Princeton" else 40.7
-        return FakeResponse({"features": [{"geometry": {"coordinates": [longitude, latitude]}}]})
+def test_navigation_agent_returns_normalized_output_with_mocked_geoapify_http() -> None:
+    def fake_get(url, params=None, timeout=20):
+        assert params["apiKey"] == "test-key"
+        if "geocode" in url:
+            text = params["text"]
+            longitude = -74.0 if text == "Princeton" else -73.9
+            latitude = 40.3 if text == "Princeton" else 40.7
+            return FakeResponse(
+                {
+                    "features": [
+                        {
+                            "properties": {
+                                "lon": longitude,
+                                "lat": latitude,
+                            }
+                        }
+                    ]
+                }
+            )
 
-    def fake_post(url, json=None, headers=None, timeout=20):
-        assert len(json["coordinates"]) == 2
-        return FakeResponse({"routes": [{"summary": {"distance": 80467.2, "duration": 5400}}]})
+        assert "40.3,-74.0|40.7,-73.9" == params["waypoints"]
+        assert params["mode"] == "drive"
+        return FakeResponse(
+            {
+                "features": [
+                    {
+                        "properties": {
+                            "distance": 80467.2,
+                            "time": 5400,
+                        }
+                    }
+                ]
+            }
+        )
 
-    agent = NavigationAgent(http_get=fake_get, http_post=fake_post, api_key="test-key")
+    agent = NavigationAgent(http_get=fake_get, api_key="test-key")
 
     results = agent.search("How do I drive from Princeton to New York?")
 
@@ -50,4 +74,47 @@ def test_navigation_agent_returns_normalized_output_with_mocked_http() -> None:
     assert results[0].agent_name == "navigation"
     assert results[0].source_type == "navigation"
     assert "about 50.0 miles and 90 minutes" in results[0].snippet
+    assert results[0].error is None
+
+
+def test_navigation_agent_reads_geoapify_key_from_environment(monkeypatch) -> None:
+    monkeypatch.setenv("GEOAPIFY_API_KEY", "env-geoapify-key")
+    monkeypatch.delenv("OPENROUTESERVICE_API_KEY", raising=False)
+
+    def fake_get(url, params=None, timeout=20):
+        assert params["apiKey"] == "env-geoapify-key"
+        if "geocode" in url:
+            text = params["text"]
+            longitude = -74.0 if text == "Princeton" else -73.9
+            latitude = 40.3 if text == "Princeton" else 40.7
+            return FakeResponse(
+                {
+                    "features": [
+                        {
+                            "properties": {
+                                "lon": longitude,
+                                "lat": latitude,
+                            }
+                        }
+                    ]
+                }
+            )
+
+        return FakeResponse(
+            {
+                "features": [
+                    {
+                        "properties": {
+                            "distance": 80467.2,
+                            "time": 5400,
+                        }
+                    }
+                ]
+            }
+        )
+
+    agent = NavigationAgent(http_get=fake_get)
+
+    results = agent.search("How do I drive from Princeton to New York?")
+
     assert results[0].error is None

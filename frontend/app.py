@@ -88,6 +88,26 @@ def agent_result_rows(agent_results: Any) -> list[dict[str, Any]]:
     return rows
 
 
+def agent_trace_rows(agent_trace: Any) -> list[dict[str, Any]]:
+    if not isinstance(agent_trace, list):
+        return []
+
+    rows = []
+    for item in agent_trace:
+        if not isinstance(item, dict):
+            continue
+        rows.append(
+            {
+                "Agent": item.get("agent_name", ""),
+                "Status": item.get("status", ""),
+                "Latency ms": item.get("latency_ms", ""),
+                "Result count": item.get("result_count", ""),
+                "Error": item.get("error") or "",
+            }
+        )
+    return rows
+
+
 def upload_file() -> None:
     uploaded_file = st.session_state.get("uploaded_file")
     if uploaded_file is None:
@@ -129,7 +149,7 @@ def upload_file() -> None:
 
 
 def run_search(query: str) -> None:
-    with st.spinner("Searching local documents..."):
+    with st.spinner("Searching selected agents..."):
         started_at = perf_counter()
         try:
             response = requests.post(SEARCH_URL, json={"query": query}, timeout=60)
@@ -153,6 +173,7 @@ def run_search(query: str) -> None:
     latency_ms = data.get("latency_ms", frontend_latency_ms)
     retrieved_chunks = data.get("retrieved_chunks", [])
     agent_results = data.get("agent_results", [])
+    agent_trace = data.get("agent_trace", [])
 
     st.markdown("### Answer")
     st.info(data.get("answer", "No answer returned."))
@@ -179,6 +200,11 @@ def run_search(query: str) -> None:
 
     st.markdown("### Used Agents")
     st.write(format_list(used_agents))
+
+    trace_rows = agent_trace_rows(agent_trace)
+    if trace_rows:
+        st.markdown("### Agent Trace")
+        st.dataframe(trace_rows, use_container_width=True, hide_index=True)
 
     st.markdown("### Sources")
     rows = source_rows(sources)

@@ -28,21 +28,38 @@ def test_maps_agent_missing_api_key_returns_graceful_result() -> None:
     assert len(results) == 1
     assert results[0].agent_name == "maps"
     assert results[0].source_type == "maps"
-    assert "GOOGLE_MAPS_API_KEY" in results[0].error
+    assert "GEOAPIFY_API_KEY" in results[0].error
 
 
-def test_maps_agent_returns_normalized_output_with_mocked_http() -> None:
+def test_maps_agent_returns_normalized_output_with_mocked_geoapify_http() -> None:
     def fake_get(url, params=None, timeout=15):
-        assert params["query"] == "restaurants near Princeton"
-        assert params["key"] == "test-key"
+        assert params["apiKey"] == "test-key"
+        if "geocode" in url:
+            assert params["text"] == "Princeton"
+            return FakeResponse(
+                {
+                    "features": [
+                        {
+                            "properties": {
+                                "lon": -74.6672,
+                                "lat": 40.3573,
+                            }
+                        }
+                    ]
+                }
+            )
+
+        assert params["categories"] == "catering.restaurant"
+        assert params["filter"] == "circle:-74.6672,40.3573,5000"
         return FakeResponse(
             {
-                "status": "OK",
-                "results": [
+                "features": [
                     {
-                        "name": "Nassau Grill",
-                        "formatted_address": "123 Nassau St, Princeton, NJ",
-                        "rating": 4.5,
+                        "properties": {
+                            "name": "Nassau Grill",
+                            "formatted": "123 Nassau St, Princeton, NJ",
+                            "rating": 4.5,
+                        }
                     }
                 ],
             }
@@ -57,4 +74,43 @@ def test_maps_agent_returns_normalized_output_with_mocked_http() -> None:
     assert results[0].source_type == "maps"
     assert results[0].title == "Map result for restaurants near Princeton"
     assert "Nassau Grill" in results[0].snippet
+    assert results[0].error is None
+
+
+def test_maps_agent_reads_geoapify_key_from_environment(monkeypatch) -> None:
+    monkeypatch.setenv("GEOAPIFY_API_KEY", "env-geoapify-key")
+
+    def fake_get(url, params=None, timeout=15):
+        assert params["apiKey"] == "env-geoapify-key"
+        if "geocode" in url:
+            return FakeResponse(
+                {
+                    "features": [
+                        {
+                            "properties": {
+                                "lon": -74.6672,
+                                "lat": 40.3573,
+                            }
+                        }
+                    ]
+                }
+            )
+
+        return FakeResponse(
+            {
+                "features": [
+                    {
+                        "properties": {
+                            "name": "Nassau Grill",
+                            "formatted": "123 Nassau St, Princeton, NJ",
+                        }
+                    }
+                ]
+            }
+        )
+
+    agent = MapsAgent(http_get=fake_get)
+
+    results = agent.search("Find restaurants near Princeton")
+
     assert results[0].error is None

@@ -2,7 +2,10 @@ import logging
 
 from fastapi import FastAPI
 
+from backend.config import load_environment
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
+load_environment()
 
 from backend.api.routes import router
 

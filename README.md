@@ -2,7 +2,7 @@
 
 Agentic-RAG Intelligent Search Engine scaffold.
 
-Phase 4C includes:
+Phase 5 includes:
 
 - FastAPI backend
 - `/health`, `/search`, and `/upload` endpoints
@@ -13,12 +13,14 @@ Phase 4C includes:
 - Finance Agent for `finance` routed queries
 - Maps Agent for `maps` routed queries
 - Navigation Agent for `navigation` routed queries
-- Mock responses for non-RAG sources
+- Async parallel execution for multi-agent queries
+- Per-agent timeout handling and partial results
+- Agent execution trace metadata
 - Pydantic schemas
 - Streamlit frontend
 - Basic pytest tests
 
-Phase 4C adds maps and navigation agents on top of Local RAG, routing, web search, weather, and finance. Later phases will add image search, cache, async execution, tracing, and evaluation.
+Phase 5 adds concurrent multi-agent execution on top of Local RAG, routing, web search, weather, finance, maps, and navigation. Later phases will add image search, cache, evaluation, Docker, and LLM-based answer synthesis.
 
 ## Setup
 
@@ -27,6 +29,21 @@ python -m venv .venv
 .venv\Scripts\activate
 python -m pip install -r requirements.txt
 ```
+
+## Environment Variables
+
+Real API keys belong in a local `.env` file at the project root. `.env.example` is only a template and is not loaded as the active configuration.
+
+Create or edit `.env`:
+
+```env
+ALPHA_VANTAGE_API_KEY=your-alpha-vantage-key
+GEOAPIFY_API_KEY=your-geoapify-key
+WEATHER_PROVIDER=open_meteo
+RAG_ALLOW_MODEL_DOWNLOAD=false
+```
+
+Do not commit `.env`; it is ignored by git. Restart the backend after changing `.env` so the agents pick up the new values.
 
 ## Run Backend
 
@@ -80,7 +97,27 @@ Example queries:
 - `Latest news about electric vehicles` -> `web_search`
 - `Latest weather news according to my uploaded notes` -> `hybrid`
 
-Local RAG, Web Search, Weather, Finance, Maps, and Navigation are implemented. Image search remains mocked.
+Local RAG, Web Search, Weather, Finance, Maps, and Navigation are implemented. Image search remains planned for a later phase.
+
+## Async Agent Execution
+
+Phase 5 runs selected independent agents concurrently for hybrid queries. Each agent has a per-agent timeout of about 10 seconds. If one agent fails or times out, the `/search` request still returns successful results from the other agents.
+
+The `/search` response includes `agent_trace`, where each item shows:
+
+- `agent_name`
+- `status`: `success`, `error`, `timeout`, or `skipped`
+- `latency_ms`
+- `result_count`
+- `error`
+
+Example hybrid query:
+
+```text
+According to the uploaded document and latest web search, what are future improvements for AI agents?
+```
+
+Expected behavior: Local RAG and Web Search are selected and executed in parallel. If web search fails or times out, Local RAG evidence is still returned, and the web search trace item explains the failure.
 
 ## Web Search Agent
 
@@ -126,14 +163,14 @@ Example queries:
 
 Supported built-in company mappings include Apple, Tesla, Nvidia, Microsoft, Google/Alphabet, Amazon, and Meta. If `ALPHA_VANTAGE_API_KEY` is missing, the finance agent returns a graceful fallback message instead of crashing.
 
-## Maps Agent
+## Geoapify Maps Agent
 
-The Phase 4C Maps Agent uses the Google Places Text Search API when `GOOGLE_MAPS_API_KEY` is configured.
+The Maps Agent uses the Geoapify Places API when `GEOAPIFY_API_KEY` is configured.
 
 Set the key in your local `.env` or shell environment:
 
 ```powershell
-$env:GOOGLE_MAPS_API_KEY="your-key-here"
+$env:GEOAPIFY_API_KEY="your-key-here"
 ```
 
 Example queries:
@@ -143,16 +180,16 @@ Example queries:
 - `What places are near New York Penn Station?`
 - `Find nearby hospitals in Edison NJ`
 
-If `GOOGLE_MAPS_API_KEY` is missing, the maps agent returns a graceful fallback message instead of crashing.
+If `GEOAPIFY_API_KEY` is missing, the maps agent returns a graceful fallback message instead of crashing.
 
-## Navigation Agent
+## Geoapify Navigation Agent
 
-The Phase 4C Navigation Agent uses OpenRouteService when `OPENROUTESERVICE_API_KEY` is configured.
+The Navigation Agent uses the Geoapify Routing API when `GEOAPIFY_API_KEY` is configured. `OPENROUTESERVICE_API_KEY` may still be used as an optional legacy fallback if it already exists, but Geoapify is the preferred provider.
 
 Set the key in your local `.env` or shell environment:
 
 ```powershell
-$env:OPENROUTESERVICE_API_KEY="your-key-here"
+$env:GEOAPIFY_API_KEY="your-key-here"
 ```
 
 Example queries:
@@ -161,7 +198,7 @@ Example queries:
 - `What is the distance from Jersey City to Manhattan?`
 - `Give me directions from Edison NJ to Newark Airport`
 
-If `OPENROUTESERVICE_API_KEY` is missing, the navigation agent returns a graceful fallback message instead of crashing.
+If `GEOAPIFY_API_KEY` is missing and no legacy `OPENROUTESERVICE_API_KEY` is configured, the navigation agent returns a graceful fallback message instead of crashing.
 
 ## Phase 3.5 Demo Flow
 
@@ -190,7 +227,7 @@ Sample questions and expected routing:
 4. `What future improvements are planned?`
    Expected routing: fallback to `local_rag` plus `web_search` when documents are indexed, because the uploaded demo file lists future improvements.
 5. `What is the weather in New York tomorrow?`
-   Expected routing: `weather`, with a mocked later-phase weather response.
+   Expected routing: `weather`, with an Open-Meteo-backed result or a graceful provider error.
 
 ## Reset Local Demo Data
 

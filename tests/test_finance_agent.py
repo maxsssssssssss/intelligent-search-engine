@@ -57,3 +57,25 @@ def test_finance_agent_returns_quote_with_mocked_http() -> None:
     assert results[0].source_type == "finance"
     assert "AAPL latest quote: $195.12" in results[0].snippet
     assert results[0].error is None
+
+
+def test_finance_agent_reads_alpha_vantage_key_from_environment(monkeypatch) -> None:
+    monkeypatch.setenv("ALPHA_VANTAGE_API_KEY", "env-alpha-key")
+
+    def fake_get(url, params=None, timeout=15):
+        assert params["apikey"] == "env-alpha-key"
+        return FakeResponse(
+            {
+                "Global Quote": {
+                    "05. price": "195.1200",
+                    "09. change": "1.2300",
+                    "10. change percent": "0.634%",
+                }
+            }
+        )
+
+    agent = FinanceAgent(http_get=fake_get)
+
+    results = agent.search("What is Apple's stock price?")
+
+    assert results[0].error is None

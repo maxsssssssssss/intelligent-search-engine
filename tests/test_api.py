@@ -89,6 +89,11 @@ class FakeWebSearchAgent:
         ]
 
 
+class RaisingWebSearchAgent:
+    def search(self, query: str):
+        raise RuntimeError("web provider exploded")
+
+
 class FakeWeatherAgent:
     def search(self, query: str):
         from backend.schemas import AgentResult
@@ -134,9 +139,9 @@ class FakeMapsAgent:
                 agent_name="maps",
                 title="Restaurants near Princeton",
                 snippet="Nassau Grill: 123 Nassau St, Princeton, NJ, rating 4.5.",
-                url="https://www.google.com/maps/search/Nassau%20Grill",
+                url="https://www.geoapify.com/places/?text=Nassau%20Grill",
                 content="Nassau Grill: 123 Nassau St, Princeton, NJ, rating 4.5.",
-                sources=["https://www.google.com/maps/search/Nassau%20Grill"],
+                sources=["https://www.geoapify.com/places/?text=Nassau%20Grill"],
                 confidence=0.75,
                 source_type="maps",
             )
@@ -152,9 +157,9 @@ class FakeNavigationAgent:
                 agent_name="navigation",
                 title="Route from Princeton to New York",
                 snippet="Driving route from Princeton to New York: about 50.0 miles and 90 minutes.",
-                url="https://openrouteservice.org/",
+                url="https://www.geoapify.com/routing-api/",
                 content="Driving route from Princeton to New York: about 50.0 miles and 90 minutes.",
-                sources=["https://openrouteservice.org/"],
+                sources=["https://www.geoapify.com/routing-api/"],
                 confidence=0.75,
                 source_type="navigation",
             )
@@ -182,7 +187,12 @@ def test_search_returns_mock_response() -> None:
     assert "web_search" in data["routing_result"]["selected_sources"]
     assert data["routing_result"]["fallback_source"] == "web_search"
     assert {result["agent_name"] for result in data["agent_results"]} == {"weather", "web_search"}
-    assert data["sources"] == ["https://example.com/ai-agents", "https://api.open-meteo.com/v1/forecast"]
+    assert set(data["sources"]) == {
+        "https://example.com/ai-agents",
+        "https://api.open-meteo.com/v1/forecast",
+    }
+    assert {trace["agent_name"] for trace in data["agent_trace"]} == {"weather", "web_search"}
+    assert {trace["status"] for trace in data["agent_trace"]} == {"success"}
 
 
 def test_search_uses_local_rag_for_document_query() -> None:
@@ -197,6 +207,8 @@ def test_search_uses_local_rag_for_document_query() -> None:
     assert data["routing_result"]["selected_sources"] == ["local_rag"]
     assert data["sources"] == ["notes.txt chunk 0"]
     assert data["retrieved_chunks"][0]["metadata"]["source_file"] == "notes.txt"
+    assert data["agent_trace"][0]["agent_name"] == "local_rag"
+    assert data["agent_trace"][0]["status"] == "success"
 
 
 def test_search_latest_news_query_uses_web_search() -> None:
@@ -255,7 +267,7 @@ def test_search_maps_query_uses_maps_agent() -> None:
     assert data["routing_result"]["selected_sources"] == ["maps"]
     assert data["agent_results"][0]["agent_name"] == "maps"
     assert data["agent_results"][0]["source_type"] == "maps"
-    assert data["sources"] == ["https://www.google.com/maps/search/Nassau%20Grill"]
+    assert data["sources"] == ["https://www.geoapify.com/places/?text=Nassau%20Grill"]
     assert "Maps:" in data["answer"]
 
 
@@ -270,7 +282,7 @@ def test_search_navigation_query_uses_navigation_agent() -> None:
     assert data["routing_result"]["selected_sources"] == ["navigation"]
     assert data["agent_results"][0]["agent_name"] == "navigation"
     assert data["agent_results"][0]["source_type"] == "navigation"
-    assert data["sources"] == ["https://openrouteservice.org/"]
+    assert data["sources"] == ["https://www.geoapify.com/routing-api/"]
     assert "Navigation:" in data["answer"]
 
 
@@ -284,6 +296,7 @@ def test_search_web_search_failure_does_not_crash() -> None:
     data = response.json()
     assert data["agent_results"][0]["error"] == "network unavailable"
     assert "Web search was attempted but failed" in data["answer"]
+    assert data["agent_trace"][0]["status"] == "success"
 
 
 def test_search_web_search_no_usable_results_does_not_include_sources() -> None:
@@ -297,6 +310,67 @@ def test_search_web_search_no_usable_results_does_not_include_sources() -> None:
     assert data["sources"] == []
     assert data["agent_results"][0]["error"] == "No usable web search results after filtering."
     assert data["answer"] == "Web search did not return usable results for this query."
+
+
+def test_search_response_includes_agent_trace() -> None:
+    routes.local_rag_service = FakeLocalRAGService(has_documents=False)
+    routes.finance_agent = FakeFinanceAgent()
+
+    response = client.post("/search", json={"query": "What is Apple's stock price?"})
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["agent_trace"] == [
+        {
+            "agent_name": "finance",
+            "status": "success",
+            "latency_ms": data["agent_trace"][0]["latency_ms"],
+            "result_count": 1,
+            "error": None,
+        }
+    ]
+    assert data["agent_trace"][0]["latency_ms"] >= 0
+
+
+def test_hybrid_search_keeps_local_result_when_web_search_raises() -> None:
+    routes.local_rag_service = FakeLocalRAGService(has_documents=True)
+    routes.web_search_agent = RaisingWebSearchAgent()
+
+    response = client.post(
+        "/search",
+        json={"query": "According to my uploaded notes and latest news, what improved?"},
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    trace_by_agent = {trace["agent_name"]: trace for trace in data["agent_trace"]}
+
+    assert "Fake local answer" in data["answer"]
+    assert "Web search was attempted but failed" in data["answer"]
+    assert data["retrieved_chunks"][0]["text"] == "Local RAG evidence."
+    assert trace_by_agent["local_rag"]["status"] == "success"
+    assert trace_by_agent["web_search"]["status"] == "error"
+    assert trace_by_agent["web_search"]["error"] == "web provider exploded"
+
+
+def test_hybrid_finance_and_web_keeps_finance_result_when_web_has_no_usable_results() -> None:
+    routes.local_rag_service = FakeLocalRAGService(has_documents=False)
+    routes.finance_agent = FakeFinanceAgent()
+    routes.web_search_agent = FakeWebSearchAgent(no_usable_results=True)
+
+    response = client.post(
+        "/search",
+        json={"query": "Search the latest news about Nvidia and tell me Nvidia's current stock price."},
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+
+    assert "Finance:" in data["answer"]
+    assert "Web search did not return usable results for this query." in data["answer"]
+    assert {result["agent_name"] for result in data["agent_results"]} == {"finance", "web_search"}
+    assert "finance" in data["used_agents"]
+    assert "web_search" in data["used_agents"]
 
 
 def test_search_rejects_empty_query() -> None:
