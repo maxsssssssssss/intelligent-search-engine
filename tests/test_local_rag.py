@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from backend.rag.embeddings import HashingEmbeddings
+from backend.rag.config import RAGConfig
 from backend.rag.local_rag import LocalRAGService, _build_answer, _dedupe_chunks
 
 
@@ -35,6 +36,19 @@ class MemoryVectorStore:
             for record in self.records[:top_k]
         ]
 
+    def all_chunks(self) -> list[dict]:
+        return [
+            {"text": record["text"], "metadata": record["metadata"]}
+            for record in self.records
+        ]
+
+    def metadata(self) -> dict:
+        return {
+            "embedding_model": "hashing-test",
+            "chunk_profile": "sentence_500_50",
+            "collection_name": "memory",
+        }
+
 
 class PassthroughReranker:
     def rerank(self, query: str, candidates: list[dict], top_k: int = 5) -> list[dict]:
@@ -51,6 +65,7 @@ def test_local_rag_indexes_and_retrieves_text_file(tmp_path: Path) -> None:
         embeddings=HashingEmbeddings(),
         vector_store=MemoryVectorStore(),
         reranker=PassthroughReranker(),
+        config=RAGConfig(embedding_model="hashing-test", reranker_model="test-reranker"),
     )
 
     index_result = service.index_file(path)
@@ -61,6 +76,12 @@ def test_local_rag_indexes_and_retrieves_text_file(tmp_path: Path) -> None:
     assert "Paris is the capital of France" in search_result["answer"]
     assert search_result["sources"] == ["notes.txt chunk 0"]
     assert search_result["retrieved_chunks"][0]["metadata"]["source_file"] == "notes.txt"
+    assert search_result["retrieved_chunks"][0]["dense_score"] == 1.0
+    assert search_result["retrieval_metadata"]["retrieval_mode"] == "dense"
+    assert search_result["retrieval_metadata"]["chunk_profile"] == "sentence_500_50"
+    assert search_result["retrieval_metadata"]["embedding_model"] == "hashing-test"
+    assert search_result["retrieval_metadata"]["final_chunk_count"] == 1
+    assert search_result["document_state"]["collection_name"] == "memory"
 
 
 def test_build_answer_extracts_relevant_sentences_without_concatenating_everything() -> None:

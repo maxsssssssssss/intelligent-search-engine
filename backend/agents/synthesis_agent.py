@@ -93,8 +93,9 @@ class SynthesisAgent:
             })
             return SynthesisResult(answer=deterministic.answer, metadata=metadata)
 
+        cleaned_answer = _remove_unrequested_unavailable_sources(llm_answer.strip(), used_agents, query_plan)
         guarded_answer, omitted_agents, appended_agents = _apply_coverage_guard(
-            answer=llm_answer.strip(),
+            answer=cleaned_answer,
             retrieved_chunks=retrieved_chunks,
             agent_results=agent_results,
             agent_trace=agent_trace,
@@ -347,6 +348,55 @@ def _apply_coverage_guard(
 
     guarded_answer = answer.rstrip() + "\n\n**Coverage guard additions**\n" + "\n\n".join(sections)
     return guarded_answer, omitted_agents, appended_agents
+
+
+def _remove_unrequested_unavailable_sources(
+    answer: str,
+    used_agents: list[str],
+    query_plan: QueryPlan | None,
+) -> str:
+    requested = set(used_agents)
+    if query_plan:
+        requested.update(task.agent_name for task in query_plan.agent_tasks)
+    if not requested:
+        return answer
+
+    external_labels = {
+        "web_search": ("web search", "web"),
+        "finance": ("finance", "stock"),
+        "weather": ("weather", "forecast"),
+        "maps": ("maps", "restaurant", "places", "nearby"),
+        "navigation": ("navigation", "route", "directions"),
+    }
+    unrequested_terms = [
+        term
+        for agent, terms in external_labels.items()
+        if agent not in requested
+        for term in terms
+    ]
+    if not unrequested_terms:
+        return answer
+
+    cleaned_lines: list[str] = []
+    skip_unavailable_heading = False
+    for line in answer.splitlines():
+        lowered = line.lower()
+        mentions_unrequested = any(term in lowered for term in unrequested_terms)
+        mentions_unavailable = any(term in lowered for term in {"unavailable", "not available", "failed", "timeout", "timed out", "skipped"})
+        if mentions_unrequested and mentions_unavailable:
+            continue
+        if re.match(r"^\s*\*?\*?unavailable sources\*?\*?\s*$", lowered):
+            skip_unavailable_heading = True
+            cleaned_lines.append(line)
+            continue
+        if skip_unavailable_heading and line.strip() and not line.lstrip().startswith(("-", "*")):
+            skip_unavailable_heading = False
+        cleaned_lines.append(line)
+
+    cleaned = "\n".join(cleaned_lines)
+    cleaned = re.sub(r"(?im)^\s*\*?\*?Unavailable sources\*?\*?\s*\n(?=\s*(?:\n|$))", "", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    return cleaned or answer
 
 
 def _coverage_required_agents(

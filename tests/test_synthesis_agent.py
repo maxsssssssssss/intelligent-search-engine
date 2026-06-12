@@ -337,6 +337,39 @@ def test_deepseek_omitted_unavailable_weather_gets_appended() -> None:
     assert synthesis.metadata.omitted_agents == ["weather"]
 
 
+def test_deepseek_local_only_drops_unrequested_external_unavailable_sources() -> None:
+    def fake_post(url, headers=None, json=None, timeout=None):
+        return FakeDeepSeekResponse(
+            "Uploaded document findings: Phase I and Phase II are covered.\n\n"
+            "**Unavailable sources**\n"
+            "- Web search was unavailable.\n"
+            "- Finance was unavailable.\n"
+            "- Weather was unavailable.\n"
+            "- Maps was unavailable.\n"
+            "- Navigation was unavailable."
+        )
+
+    synthesis = synthesize(
+        SynthesisAgent(mode="deepseek", api_key="secret-key", http_post=fake_post),
+        retrieved_chunks=[
+            {
+                "text": "Phase I: Orbital Mapping and Probing. Phase II: The Vanguard Habitats.",
+                "metadata": {"source_file": "aetherius.txt", "chunk_index": 0},
+            }
+        ],
+        agent_trace=[AgentTrace(agent_name="local_rag", status="success", latency_ms=1.0, result_count=1)],
+        used_agents=["local_rag"],
+        query_plan=query_plan_for("local_rag"),
+    )
+
+    assert "Uploaded document findings" in synthesis.answer
+    assert "Web search was unavailable" not in synthesis.answer
+    assert "Finance was unavailable" not in synthesis.answer
+    assert "Weather was unavailable" not in synthesis.answer
+    assert "Maps was unavailable" not in synthesis.answer
+    assert "Navigation was unavailable" not in synthesis.answer
+
+
 def test_deepseek_error_falls_back_without_exposing_key() -> None:
     def fake_post(url, headers=None, json=None, timeout=None):
         raise RuntimeError("provider unavailable")

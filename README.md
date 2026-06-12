@@ -245,6 +245,296 @@ When Local RAG is selected, the agent trace reports local document state when av
 
 If Local RAG is selected but no documents are indexed, the response marks Local RAG as skipped with `No uploaded documents are currently indexed.` Upload a document or reset/rebuild the local demo data before testing document-grounded queries.
 
+## RAG Retrieval Pipeline
+
+Phase 10A upgrades Local RAG retrieval while keeping the existing `/upload` and `/search` API behavior.
+
+```text
+Uploaded document
+-> chunk profile
+-> embeddings
+-> versioned vector collection
+
+User question
+-> dense retrieval and/or BM25 retrieval
+-> candidate merge with Reciprocal Rank Fusion
+-> optional CrossEncoder reranking
+-> optional MMR diversity
+-> final retrieved chunks
+-> deterministic source-grounded answer
+```
+
+Configuration is controlled by environment variables:
+
+```env
+RAG_CHUNK_PROFILE=sentence_500_50
+RAG_EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2
+RAG_RERANKER_MODEL=cross-encoder/ms-marco-MiniLM-L-6-v2
+RAG_RETRIEVAL_MODE=dense
+RAG_DENSE_TOP_K=30
+RAG_BM25_TOP_K=30
+RAG_RERANK_TOP_K=20
+RAG_FINAL_TOP_K=5
+RAG_USE_RERANKER=true
+RAG_USE_MMR=false
+RAG_MMR_LAMBDA=0.7
+RAG_SEMANTIC_SENTENCE_SPLITTER=spacy
+RAG_SEMANTIC_SIM_THRESHOLD=0.72
+RAG_SEMANTIC_MIN_CHARS=250
+RAG_SEMANTIC_MAX_CHARS=1000
+RAG_SEMANTIC_MIN_SENTENCES=2
+RAG_SEMANTIC_MAX_SENTENCES=10
+RAG_SEMANTIC_BATCH_SIZE=32
+RAG_SEMANTIC_USE_RUPTURES=true
+RAG_SEMANTIC_RUPTURES_MODEL=rbf
+RAG_SEMANTIC_RUPTURES_PENALTY=3.0
+RAG_SEMANTIC_MAX_SENTENCES_FOR_FULL_EMBED=500
+RAG_SEMANTIC_COARSE_CHARS=3000
+RAG_SEMANTIC_FALLBACK_PROFILE=sentence_500_50
+RAG_SEMANTIC_OVERLAP_SENTENCES=1
+RAG_ALLOW_MODEL_DOWNLOAD=false
+```
+
+Chunk profiles:
+
+- `sentence_300_50`: smaller sentence-aware chunks.
+- `sentence_500_50`: default profile, compatible with earlier behavior.
+- `sentence_800_100`: larger context chunks.
+- `markdown_heading`: splits Markdown by headings first and preserves `heading` metadata.
+- `parent_child`: creates simple child chunks with `parent_id` and `parent_text` metadata.
+- `semantic_similarity`: groups sentences by semantic/topic shifts instead of fixed character length.
+
+`semantic` and `semantic_ruptures` are accepted aliases for `semantic_similarity`.
+
+Chunk metadata includes `chunk_id`, `parent_id`, `chunk_strategy`, `source_file`, `file_type`, `page_number` when available, `heading` when available, `chunk_index`, and `total_chunks`.
+
+Retrieval modes:
+
+- `dense`: vector search only.
+- `bm25`: lightweight local lexical retrieval only.
+- `hybrid`: dense plus BM25, merged by Reciprocal Rank Fusion.
+
+Final retrieved chunks may include:
+
+- `dense_score`
+- `bm25_score`
+- `fusion_score`
+- `rerank_score`
+- `final_rank`
+- `retrieval_sources`
+
+Collection versioning prevents incompatible embeddings from mixing. Chroma collection names include the embedding model and chunk profile, for example:
+
+```text
+local_rag_all_minilm_l6_v2_sentence_500_50
+```
+
+If you change `RAG_EMBEDDING_MODEL` or `RAG_CHUNK_PROFILE`, re-upload/reindex documents for that configuration.
+
+The frontend agent trace and retrieved chunk table show RAG diagnostics such as `chunk_profile`, `embedding_model`, `collection_name`, `retrieval_mode`, `reranker_used`, score fields, heading, and parent IDs.
+
+## Semantic Chunking
+
+Phase 10B adds `semantic_similarity`, a production-oriented chunk profile for Local RAG. Unlike `sentence_500_50`, which targets a fixed character length, semantic chunking keeps complete sentences together and starts new chunks around topic shifts.
+
+Sentence splitting uses a safe fallback chain:
+
+1. spaCy blank English with a sentencizer, which does not require `en_core_web_sm`.
+2. NLTK sentence tokenization only if `punkt` is already available.
+3. Regex fallback.
+
+Semantic chunking flow:
+
+```text
+document text
+-> sentence splitter
+-> optional coarse windows for long documents
+-> batched sentence embeddings
+-> adjacent sentence similarity
+-> ruptures breakpoint detection when available
+-> threshold fallback
+-> sentence-only overlap
+-> semantic chunks
+```
+
+Long-document handling:
+
+- Large documents are split into coarse windows with `RAG_SEMANTIC_COARSE_CHARS`.
+- Sentences are embedded in batches with `RAG_SEMANTIC_BATCH_SIZE`.
+- If semantic embedding fails, the system falls back to `RAG_SEMANTIC_FALLBACK_PROFILE`.
+
+Optional ruptures support:
+
+- Enabled by `RAG_SEMANTIC_USE_RUPTURES=true`.
+- Uses `RAG_SEMANTIC_RUPTURES_MODEL` and `RAG_SEMANTIC_RUPTURES_PENALTY`.
+- If ruptures fails, chunking falls back to similarity-threshold breakpoints without failing upload.
+
+Example semantic config:
+
+```env
+RAG_CHUNK_PROFILE=semantic_similarity
+RAG_RETRIEVAL_MODE=hybrid
+RAG_SEMANTIC_SIM_THRESHOLD=0.72
+RAG_SEMANTIC_USE_RUPTURES=true
+RAG_USE_RERANKER=true
+```
+
+Semantic chunk metadata includes `semantic_chunking_used`, `semantic_fallback_used`, `semantic_break_method`, `semantic_chunk_sentence_count`, `semantic_similarity_threshold`, `ruptures_used`, `semantic_processing_ms`, and `semantic_break_reason`.
+
+Caveats:
+
+- Semantic chunking can slow down upload/indexing because it embeds sentences before chunk creation.
+- First embedding model load can be slow.
+- If the embedding model is unavailable, semantic chunking falls back to `sentence_500_50`.
+- Changing chunk profile requires re-upload/reindex because collection names include the chunk profile.
+
+## RAG Evidence Coverage
+
+Phase 10B.1 improves Local RAG quality for structured documents where semantic chunking alone is not enough. The system now normalizes extracted text, keeps section metadata, expands evidence context, and verifies that the final Local RAG answer covers required subtopics found in the query.
+
+Text normalization fixes common extraction artifacts before chunking:
+
+- `NereusConstructed` -> `Nereus` plus `Constructed`
+- `Major Expedition PhasesProject` -> `Major Expedition Phases` plus `Project`
+- missing line breaks before `Phase I`, `Phase II`, and `Phase III`
+- missing line breaks before labels such as `Hull Composition`, `Dimensions`, `Propulsion`, `Crew Capacity`, `Mission Designation`, `Depth Reached`, and `Outcome Status`
+
+Section-aware semantic chunking preserves:
+
+- `section_title`
+- `section_id`
+- `section_index`
+- `parent_id`
+
+This helps structured sections such as `The Leviathan Class Submersibles`, `The Abyssal Station Nereus`, and `Major Expedition Phases` stay coherent even when child chunks are smaller.
+
+Local RAG query analysis detects required subtopics for known structured-query patterns:
+
+- Leviathan specifications -> `Hull Composition`, `Dimensions`, `Propulsion`, `Crew Capacity`
+- Nereus modules -> `Command`, `Research`, `Habitation`, `Power Generation`, `Moon Pool`
+- Phase comparison -> `Phase I`, `Phase II`, `Phase III`
+
+Coverage retrieval then checks retrieved evidence for those subtopics. If normal dense/BM25/hybrid retrieval misses one, Local RAG performs targeted lexical coverage retrieval and can expand same-section or neighboring chunks.
+
+Additional Local RAG config:
+
+```env
+RAG_EXPAND_NEIGHBOR_CHUNKS=true
+RAG_NEIGHBOR_WINDOW=1
+RAG_USE_SECTION_CONTEXT=true
+RAG_MAX_CONTEXT_CHARS=4000
+```
+
+Local RAG answer assembly uses the expanded evidence context. A deterministic coverage guard appends an `Additional retrieved evidence` section if the answer omits required subtopic evidence or contradicts retrieved facts.
+
+Diagnostics include:
+
+- `required_subtopics`
+- `covered_subtopics`
+- `missing_subtopics`
+- `coverage_retrieval_used`
+- `expanded_context_used`
+- `expanded_chunk_ids`
+- `section_context_used`
+- `evidence_context_char_count`
+- `rag_coverage_guard_applied`
+- `rag_appended_subtopics`
+
+Example document-grounded questions:
+
+```text
+According to the uploaded document, what were the key specifications of the Leviathan class submersibles?
+According to the uploaded document, what was the Abyssal Station Nereus and what modules did it contain?
+According to the uploaded document, compare Phase I, Phase II, and Phase III of Project Daedalus.
+```
+
+## Dynamic Evidence Top-K
+
+Phase 10B.2 separates the chunks shown to the user from the evidence used to build the Local RAG answer. Fixed `top_k=5` retrieval can be too small for multi-part questions such as Leviathan specifications, Nereus modules, or Phase I/II/III comparisons. The UI can still show the normal top chunks first, while Local RAG may use additional coverage evidence internally.
+
+Local RAG response fields:
+
+- `retrieved_chunks`: normal display chunks, capped by `RAG_FINAL_TOP_K`.
+- `coverage_chunks`: chunks added specifically to cover missing required subtopics.
+- `evidence_chunks`: final evidence context used to assemble the Local RAG answer.
+
+Recommended config:
+
+```env
+RAG_CHUNK_PROFILE=semantic_similarity
+RAG_RETRIEVAL_MODE=hybrid
+RAG_USE_RERANKER=true
+RAG_DYNAMIC_TOP_K=true
+RAG_FINAL_TOP_K=5
+RAG_MAX_EVIDENCE_CHUNKS=12
+RAG_COVERAGE_RETRIEVAL_ENABLED=true
+RAG_COVERAGE_TOP_K_PER_SUBTOPIC=2
+RAG_MIN_CHUNKS_PER_REQUIRED_SUBTOPIC=1
+RAG_USE_SECTION_CONTEXT=true
+RAG_EXPAND_NEIGHBOR_CHUNKS=true
+```
+
+Coverage retrieval searches indexed chunks directly for missing required subtopics. For example:
+
+- Leviathan specifications: retrieve evidence for `Hull Composition`, `Dimensions`, `Propulsion`, and `Crew Capacity`.
+- Nereus modules: retrieve overview facts and module names such as `Command`, `Research`, `Habitation`, `Power Generation`, and `Moon Pool`.
+- Phase comparison: retrieve `Phase I`, `Phase II`, and `Phase III` evidence even if only one phase appears in the initial top results.
+
+Each evidence chunk may include `evidence_selection_reason`, such as `top_ranked`, `coverage_subtopic`, `same_section`, or `neighbor`.
+
+The Local RAG coverage guard also repairs false unavailable claims. If evidence contains `Propulsion` or `Crew Capacity`, the answer should not say those specifications are unavailable; the guard appends source-grounded evidence instead.
+
+## Local RAG Evidence Coverage Guard
+
+Phase 10B.3 tightens section parsing and answer coverage for structured documents. Numbered headings such as `6. Current Status and Scientific Legacy` are treated as independent sections, and phase headings preserve roman numerals exactly as `Phase I`, `Phase II`, and `Phase III`. This prevents later sections from being mislabeled as `Phase III`.
+
+For multi-part Local RAG questions, answer assembly uses `evidence_chunks`, not only the displayed `retrieved_chunks`. If evidence contains `Phase I`, `Phase II`, and `Phase III`, the final answer should cover all three. The Local RAG guard follows a no false unavailable policy: it should not say `not explicitly described`, `not provided`, `no evidence`, or `unavailable` for a required subtopic that appears in evidence.
+
+For local-document-only queries, unavailable source wording is limited to sources that were actually selected or attempted. The final answer should not list web search, finance, weather, maps, or navigation as unavailable when only `local_rag` was requested.
+
+Additional diagnostics may appear in the agent trace:
+
+- `coverage_retrieval_used`
+- `false_unavailable_repaired`
+- `false_unavailable_subtopics`
+
+Duplicate document diagnostics:
+
+- `source_filenames`
+- `active_source_filenames`
+- `duplicate_source_groups`
+
+`RAG_DEDUPLICATE_DOCUMENTS=true` skips indexing identical content on upload when the same document hash already exists. Existing duplicate files are not deleted automatically; use `scripts/reset_demo_data.ps1` for a fresh demo state.
+
+## RAG Evaluation
+
+Phase 10A adds a Local RAG evaluation runner:
+
+```bash
+python eval/run_rag_eval.py --chunk-profile sentence_500_50 --retrieval-mode dense
+python eval/run_rag_eval.py --chunk-profile sentence_500_50 --retrieval-mode hybrid
+python eval/run_rag_eval.py --chunk-profile parent_child --retrieval-mode hybrid
+python eval/run_rag_eval.py --chunk-profile semantic_similarity --retrieval-mode dense
+python eval/run_rag_eval.py --chunk-profile semantic_similarity --retrieval-mode hybrid
+python eval/run_rag_eval.py --chunk-profile semantic_similarity --retrieval-mode hybrid --use-reranker true
+```
+
+The runner reads `eval/rag_test_queries.json` and writes:
+
+- `eval/results/latest_rag_results.json`
+- `eval/results/latest_rag_summary.md`
+
+Metrics include Recall@3, Recall@5, MRR, NDCG@5, answer keyword coverage, average latency, reranker-used rate, and retrieval mode.
+
+Example comparison table:
+
+| Profile         | Retrieval | Recall@5 | MRR | Avg latency |
+| --------------- | --------- | -------: | --: | ----------: |
+| sentence_500_50 | dense     |      TBD | TBD |         TBD |
+| sentence_500_50 | hybrid    |      TBD | TBD |         TBD |
+| parent_child    | hybrid    |      TBD | TBD |         TBD |
+| semantic_similarity | hybrid |      TBD | TBD |         TBD |
+
 ## Async Agent Execution
 
 Phase 5 runs selected independent agents concurrently for hybrid queries. Each agent has a per-agent timeout of about 10 seconds. If one agent fails or times out, the `/search` request still returns successful results from the other agents.

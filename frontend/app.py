@@ -57,7 +57,27 @@ def chunk_rows(chunks: Any) -> list[dict[str, Any]]:
                 "Source file": metadata.get("source_file", ""),
                 "Chunk index": metadata.get("chunk_index", ""),
                 "Page": metadata.get("page_number", ""),
+                "Heading": metadata.get("heading", ""),
+                "Section": metadata.get("section_title", ""),
+                "Section ID": metadata.get("section_id", ""),
+                "Parent ID": metadata.get("parent_id", ""),
+                "Strategy": metadata.get("chunk_strategy", ""),
+                "Semantic": metadata.get("semantic_chunking_used", ""),
+                "Semantic fallback": metadata.get("semantic_fallback_used", ""),
+                "Break method": metadata.get("semantic_break_method", ""),
+                "Sentences": metadata.get("semantic_chunk_sentence_count", ""),
+                "Similarity threshold": metadata.get("semantic_similarity_threshold", ""),
+                "Ruptures": metadata.get("ruptures_used", ""),
+                "Semantic ms": metadata.get("semantic_processing_ms", ""),
+                "Break reason": metadata.get("semantic_break_reason", ""),
                 "Score": chunk.get("score") if isinstance(chunk, dict) else None,
+                "Dense": chunk.get("dense_score") if isinstance(chunk, dict) else None,
+                "BM25": chunk.get("bm25_score") if isinstance(chunk, dict) else None,
+                "Fusion": chunk.get("fusion_score") if isinstance(chunk, dict) else None,
+                "Rerank": chunk.get("rerank_score") if isinstance(chunk, dict) else None,
+                "Sources": ", ".join(chunk.get("retrieval_sources", [])) if isinstance(chunk, dict) else "",
+                "Reason": chunk.get("evidence_selection_reason", "") if isinstance(chunk, dict) else "",
+                "Coverage topic": chunk.get("coverage_subtopic", "") if isinstance(chunk, dict) else "",
             }
         )
     return rows
@@ -152,6 +172,8 @@ def run_search(query: str, bypass_cache: bool = False) -> None:
     selected_sources = routing_result.get("selected_sources", [])
     latency_ms = data.get("latency_ms", frontend_latency_ms)
     retrieved_chunks = data.get("retrieved_chunks", [])
+    evidence_chunks = data.get("evidence_chunks", [])
+    coverage_chunks = data.get("coverage_chunks", [])
     agent_results = data.get("agent_results", [])
     agent_trace = data.get("agent_trace", [])
     synthesis_metadata = data.get("synthesis_metadata", {})
@@ -256,6 +278,18 @@ def run_search(query: str, bypass_cache: bool = False) -> None:
                 st.divider()
     else:
         st.write("No chunks retrieved.")
+
+    if evidence_chunks:
+        with st.expander("Evidence chunks used for Local RAG answer", expanded=False):
+            rows = chunk_rows(evidence_chunks)
+            if rows:
+                st.dataframe(rows, use_container_width=True, hide_index=True)
+
+    if coverage_chunks:
+        with st.expander("Coverage chunks added for required subtopics", expanded=False):
+            rows = chunk_rows(coverage_chunks)
+            if rows:
+                st.dataframe(rows, use_container_width=True, hide_index=True)
 
     if agent_results:
         with st.expander("Agent results", expanded=True):

@@ -1,0 +1,37 @@
+[
+  {
+    "query": "What does the uploaded document say about the Local RAG pipeline?",
+    "expected_source_file": "sample_rag_test.txt",
+    "expected_keywords": ["Local RAG", "chunks", "embeddings"],
+    "expected_chunk_contains": ["Local RAG pipeline"],
+    "expected_answer_keywords": ["Local RAG", "retrieves"]
+  },
+  {
+    "query": "What does the Router Agent do?",
+    "expected_source_file": "sample_rag_test.txt",
+    "expected_keywords": ["Router Agent", "selects"],
+    "expected_chunk_contains": ["Router Agent"],
+    "expected_answer_keywords": ["Router", "agent"]
+  },
+  {
+    "query": "According to the uploaded document, what were the key specifications of the Leviathan class submersibles?",
+    "expected_source_file": "sample.txt",
+    "expected_keywords": ["Leviathan", "Hull Composition", "Dimensions", "Propulsion", "Crew Capacity"],
+    "expected_chunk_contains": ["Leviathan"],
+    "expected_answer_keywords": ["titanium-aluminide", "16,000 psi", "12.5 meters", "38 metric tons", "120 kW", "72 hours", "pilot", "co-pilot", "two mission specialists"]
+  },
+  {
+    "query": "According to the uploaded document, what was the Abyssal Station Nereus and what modules did it contain?",
+    "expected_source_file": "sample.txt",
+    "expected_keywords": ["Nereus", "Command", "Research", "Habitation", "Power Generation", "Moon Pool"],
+    "expected_chunk_contains": ["Nereus"],
+    "expected_answer_keywords": ["permanent abyssal habitat", "1995", "2002", "4,000 meters", "Command", "Research", "Habitation", "Power Generation", "Moon Pool"]
+  },
+  {
+    "query": "According to the uploaded document, compare Phase I, Phase II, and Phase III of Project Daedalus.",
+    "expected_source_file": "sample.txt",
+    "expected_keywords": ["Phase I", "Phase II", "Phase III"],
+    "expected_chunk_contains": ["Phase"],
+    "expected_answer_keywords": ["Phase I", "Continental Shelf", "1990", "1994", "1,500 meters", "Phase II", "Abyssal Plains", "1995", "2004", "Nereus", "Phase III", "Hadal Zone", "2005", "2012", "Challenger Deep", "10,916 meters"]
+  }
+]

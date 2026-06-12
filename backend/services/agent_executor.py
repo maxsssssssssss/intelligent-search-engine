@@ -102,6 +102,9 @@ class AgentExecutor:
                     indexed_document_count=_indexed_document_count(result),
                     source_filenames=_source_filenames(result),
                     persisted_local_store=_persisted_local_store(result),
+                    active_source_filenames=_active_source_filenames(result),
+                    duplicate_source_groups=_duplicate_source_groups(result),
+                    **_rag_trace_metadata(result),
                 ),
             )
 
@@ -185,6 +188,9 @@ class AgentExecutor:
                 indexed_document_count=_indexed_document_count(result),
                 source_filenames=_source_filenames(result),
                 persisted_local_store=_persisted_local_store(result),
+                active_source_filenames=_active_source_filenames(result),
+                duplicate_source_groups=_duplicate_source_groups(result),
+                **_rag_trace_metadata(result),
             ),
         )
 
@@ -370,6 +376,61 @@ def _source_filenames(result: Any) -> list[str]:
 def _persisted_local_store(result: Any) -> bool | None:
     value = _document_state(result).get("persisted_local_store")
     return bool(value) if value is not None else None
+
+
+def _active_source_filenames(result: Any) -> list[str]:
+    value = _document_state(result).get("active_source_filenames")
+    if not isinstance(value, list):
+        return []
+    return [str(item) for item in value if item]
+
+
+def _duplicate_source_groups(result: Any) -> list[str]:
+    value = _document_state(result).get("duplicate_source_groups")
+    if not isinstance(value, list):
+        return []
+    return [str(item) for item in value if item]
+
+
+def _rag_trace_metadata(result: Any) -> dict[str, Any]:
+    if not isinstance(result, dict) or not isinstance(result.get("retrieval_metadata"), dict):
+        return {}
+    metadata = result["retrieval_metadata"]
+    return {
+        "chunk_profile": _optional_str(metadata.get("chunk_profile")),
+        "embedding_model": _optional_str(metadata.get("embedding_model")),
+        "collection_name": _optional_str(metadata.get("collection_name")),
+        "retrieval_mode": _optional_str(metadata.get("retrieval_mode")),
+        "reranker_used": metadata.get("reranker_used") if isinstance(metadata.get("reranker_used"), bool) else None,
+        "final_top_k": metadata.get("final_top_k") if isinstance(metadata.get("final_top_k"), int) else None,
+        "required_subtopics": _metadata_list(metadata.get("required_subtopics")),
+        "covered_subtopics": _metadata_list(metadata.get("covered_subtopics")),
+        "missing_subtopics": _metadata_list(metadata.get("missing_subtopics")),
+        "missing_subtopics_after_coverage": _metadata_list(metadata.get("missing_subtopics_after_coverage")),
+        "coverage_retrieval_used": metadata.get("coverage_retrieval_used") if isinstance(metadata.get("coverage_retrieval_used"), bool) else None,
+        "expanded_context_used": metadata.get("expanded_context_used") if isinstance(metadata.get("expanded_context_used"), bool) else None,
+        "expanded_chunk_ids": _metadata_list(metadata.get("expanded_chunk_ids")),
+        "section_context_used": metadata.get("section_context_used") if isinstance(metadata.get("section_context_used"), bool) else None,
+        "evidence_context_char_count": metadata.get("evidence_context_char_count") if isinstance(metadata.get("evidence_context_char_count"), int) else None,
+        "evidence_chunk_count": metadata.get("evidence_chunk_count") if isinstance(metadata.get("evidence_chunk_count"), int) else None,
+        "coverage_chunk_count": metadata.get("coverage_chunk_count") if isinstance(metadata.get("coverage_chunk_count"), int) else None,
+        "max_evidence_chunks": metadata.get("max_evidence_chunks") if isinstance(metadata.get("max_evidence_chunks"), int) else None,
+        "dynamic_top_k_used": metadata.get("dynamic_top_k_used") if isinstance(metadata.get("dynamic_top_k_used"), bool) else None,
+        "rag_coverage_guard_applied": metadata.get("rag_coverage_guard_applied") if isinstance(metadata.get("rag_coverage_guard_applied"), bool) else None,
+        "rag_appended_subtopics": _metadata_list(metadata.get("rag_appended_subtopics")),
+        "false_unavailable_repaired": metadata.get("false_unavailable_repaired") if isinstance(metadata.get("false_unavailable_repaired"), bool) else None,
+        "false_unavailable_subtopics": _metadata_list(metadata.get("false_unavailable_subtopics")),
+    }
+
+
+def _optional_str(value: Any) -> str | None:
+    return str(value) if value not in (None, "") else None
+
+
+def _metadata_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [str(item) for item in value if item not in (None, "")]
 
 
 def _normalized_query(cache_context: dict[str, Any] | None) -> str | None:

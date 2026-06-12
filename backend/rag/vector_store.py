@@ -3,10 +3,12 @@ from hashlib import sha1
 import json
 import logging
 import math
+import re
 from time import perf_counter
 from uuid import uuid4
 
 from backend.rag.chunker import DocumentChunk
+from backend.rag.config import DEFAULT_CHUNK_PROFILE, DEFAULT_EMBEDDING_MODEL
 
 
 CHROMA_DIR = Path("data/chroma")
@@ -19,14 +21,18 @@ class VectorStore:
     def __init__(
         self,
         persist_dir: Path = CHROMA_DIR,
-        collection_name: str = COLLECTION_NAME,
+        collection_name: str | None = None,
+        embedding_model: str = DEFAULT_EMBEDDING_MODEL,
+        chunk_profile: str = DEFAULT_CHUNK_PROFILE,
     ) -> None:
         self.persist_dir = persist_dir
         self._chroma_path = self.persist_dir / "chromadb"
-        self.collection_name = collection_name
+        self.embedding_model = embedding_model
+        self.chunk_profile = chunk_profile
+        self.collection_name = collection_name or collection_name_for(embedding_model, chunk_profile)
         self.persist_dir.mkdir(parents=True, exist_ok=True)
         self._chroma_path.mkdir(parents=True, exist_ok=True)
-        self._fallback_path = self.persist_dir / "fallback_store.json"
+        self._fallback_path = self.persist_dir / f"{self.collection_name}_fallback_store.json"
         self._client = None
         self._collection = None
         self._use_chroma = self._init_chroma()
@@ -49,6 +55,13 @@ class VectorStore:
             if record.get("metadata", {}).get("source_file")
         }
         return sorted(files)
+
+    def metadata(self) -> dict[str, str]:
+        return {
+            "embedding_model": self.embedding_model,
+            "chunk_profile": self.chunk_profile,
+            "collection_name": self.collection_name,
+        }
 
     def add_chunks(self, chunks: list[DocumentChunk], embeddings: list[list[float]]) -> int:
         if not chunks:
@@ -95,6 +108,8 @@ class VectorStore:
                     "metadata": metadata or {},
                     "distance": distance,
                     "score": 1.0 / (1.0 + float(distance)),
+                    "dense_score": 1.0 / (1.0 + float(distance)),
+                    "retrieval_sources": ["dense"],
                 }
                 for document, metadata, distance in zip(documents, metadatas, distances)
             ]
@@ -111,8 +126,25 @@ class VectorStore:
                 "metadata": record["metadata"],
                 "distance": 1.0 - _cosine_similarity(query_embedding, record["embedding"]),
                 "score": _cosine_similarity(query_embedding, record["embedding"]),
+                "dense_score": _cosine_similarity(query_embedding, record["embedding"]),
+                "retrieval_sources": ["dense"],
             }
             for record in ranked[:top_k]
+        ]
+
+    def all_chunks(self) -> list[dict]:
+        if self._use_chroma:
+            count = self.document_count()
+            if count == 0:
+                return []
+            result = self._collection.get(limit=min(count, 10000), include=["documents", "metadatas"])
+            return [
+                {"text": document, "metadata": metadata or {}}
+                for document, metadata in zip(result.get("documents", []), result.get("metadatas", []))
+            ]
+        return [
+            {"text": record["text"], "metadata": record["metadata"]}
+            for record in self._load_fallback()
         ]
 
     def _chroma_source_files(self) -> list[str]:
@@ -170,10 +202,23 @@ class VectorStore:
 
 
 def _chunk_id(chunk: DocumentChunk) -> str:
+    if chunk.metadata.get("chunk_id"):
+        return str(chunk.metadata["chunk_id"])
     source_file = chunk.metadata.get("source_file", "unknown")
     chunk_index = chunk.metadata.get("chunk_index", uuid4().hex)
     digest = sha1(chunk.text.encode("utf-8")).hexdigest()[:16]
     return f"{source_file}:{chunk_index}:{digest}"
+
+
+def collection_name_for(embedding_model: str, chunk_profile: str) -> str:
+    model_part = _safe_name(embedding_model.split("/")[-1])
+    profile_part = _safe_name(chunk_profile)
+    return f"local_rag_{model_part}_{profile_part}"[:63]
+
+
+def _safe_name(value: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9_]+", "_", value).strip("_").lower()
+    return cleaned or "default"
 
 
 def _sanitize_metadata(metadata: dict) -> dict[str, int | float | str | bool]:

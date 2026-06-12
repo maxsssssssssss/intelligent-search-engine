@@ -62,7 +62,7 @@ async def search(request: SearchRequest) -> SearchResponse:
         bypass_cache=request.bypass_cache,
     )
 
-    _answer_parts, all_sources, agent_results, retrieved_chunks = _build_response_parts(outcomes)
+    _answer_parts, all_sources, agent_results, retrieved_chunks, evidence_chunks, coverage_chunks = _build_response_parts(outcomes)
     agent_trace = [outcome.trace for outcome in outcomes]
     _enrich_local_rag_trace(agent_trace)
     used_agents = [outcome.source for outcome in outcomes]
@@ -70,7 +70,7 @@ async def search(request: SearchRequest) -> SearchResponse:
     synthesis = synthesis_agent.synthesize(
         original_query=request.query,
         routing_result=routing,
-        retrieved_chunks=retrieved_chunks,
+        retrieved_chunks=evidence_chunks or retrieved_chunks,
         agent_results=agent_results,
         agent_trace=agent_trace,
         sources=sources,
@@ -87,6 +87,8 @@ async def search(request: SearchRequest) -> SearchResponse:
         used_agents=used_agents,
         latency_ms=round((perf_counter() - started_at) * 1000, 2),
         retrieved_chunks=retrieved_chunks,
+        evidence_chunks=evidence_chunks,
+        coverage_chunks=coverage_chunks,
         agent_trace=agent_trace,
         synthesis_metadata=synthesis.metadata,
         query_plan=query_plan,
@@ -124,6 +126,8 @@ async def upload(file: UploadFile = File(...)) -> UploadResponse:
         pages_loaded=index_result["pages_loaded"],
         chunks_indexed=index_result["chunks_indexed"],
         latency_ms=index_result.get("latency_ms", 0.0),
+        duplicate_document_skipped=index_result.get("duplicate_document_skipped", False),
+        document_hash=index_result.get("document_hash"),
     )
 
 
@@ -196,11 +200,13 @@ def _enrich_local_rag_trace(agent_trace: list) -> None:
         trace.persisted_local_store = bool(state.get("persisted_local_store", False))
 
 
-def _build_response_parts(outcomes: list) -> tuple[list[str], list[str], list, list]:
+def _build_response_parts(outcomes: list) -> tuple[list[str], list[str], list, list, list, list]:
     answer_parts: list[str] = []
     all_sources: list[str] = []
     agent_results = []
     retrieved_chunks = []
+    evidence_chunks = []
+    coverage_chunks = []
 
     for outcome in outcomes:
         source = outcome.source
@@ -215,6 +221,8 @@ def _build_response_parts(outcomes: list) -> tuple[list[str], list[str], list, l
                 answer_parts.append(result["answer"])
                 all_sources.extend(result["sources"])
                 retrieved_chunks = result["retrieved_chunks"]
+                evidence_chunks = result.get("evidence_chunks", [])
+                coverage_chunks = result.get("coverage_chunks", [])
             else:
                 answer_parts.append(f"Local RAG was unavailable: {outcome.trace.error}")
             continue
@@ -228,7 +236,7 @@ def _build_response_parts(outcomes: list) -> tuple[list[str], list[str], list, l
                 answer_parts.append(_build_agent_answer(_source_label(source), result))
                 all_sources.extend(_agent_sources(result))
 
-    return answer_parts, all_sources, agent_results, retrieved_chunks
+    return answer_parts, all_sources, agent_results, retrieved_chunks, evidence_chunks, coverage_chunks
 
 
 def _source_label(source: str) -> str:

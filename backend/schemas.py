@@ -64,6 +64,31 @@ class AgentTrace(BaseModel):
     indexed_document_count: int | None = None
     source_filenames: list[str] = Field(default_factory=list)
     persisted_local_store: bool | None = None
+    chunk_profile: str | None = None
+    embedding_model: str | None = None
+    collection_name: str | None = None
+    retrieval_mode: str | None = None
+    reranker_used: bool | None = None
+    final_top_k: int | None = None
+    required_subtopics: list[str] = Field(default_factory=list)
+    covered_subtopics: list[str] = Field(default_factory=list)
+    missing_subtopics: list[str] = Field(default_factory=list)
+    coverage_retrieval_used: bool | None = None
+    expanded_context_used: bool | None = None
+    expanded_chunk_ids: list[str] = Field(default_factory=list)
+    section_context_used: bool | None = None
+    evidence_context_char_count: int | None = None
+    evidence_chunk_count: int | None = None
+    coverage_chunk_count: int | None = None
+    max_evidence_chunks: int | None = None
+    dynamic_top_k_used: bool | None = None
+    missing_subtopics_after_coverage: list[str] = Field(default_factory=list)
+    rag_coverage_guard_applied: bool | None = None
+    rag_appended_subtopics: list[str] = Field(default_factory=list)
+    false_unavailable_repaired: bool | None = None
+    false_unavailable_subtopics: list[str] = Field(default_factory=list)
+    active_source_filenames: list[str] = Field(default_factory=list)
+    duplicate_source_groups: list[str] = Field(default_factory=list)
 
 
 class AgentTask(BaseModel):
@@ -104,6 +129,15 @@ class RetrievedChunk(BaseModel):
     text: str
     metadata: dict[str, str | int | float | bool] = Field(default_factory=dict)
     score: float | None = None
+    dense_score: float | None = None
+    bm25_score: float | None = None
+    fusion_score: float | None = None
+    rerank_score: float | None = None
+    final_rank: int | None = None
+    retrieval_sources: list[str] = Field(default_factory=list)
+    evidence_selection_reason: str | None = None
+    coverage_subtopic: str | None = None
+    coverage_score: float | None = None
 
 
 class SearchResponse(BaseModel):
@@ -116,6 +150,8 @@ class SearchResponse(BaseModel):
     used_agents: list[str] = Field(default_factory=list)
     latency_ms: float = 0.0
     retrieved_chunks: list[RetrievedChunk] = Field(default_factory=list)
+    evidence_chunks: list[RetrievedChunk] = Field(default_factory=list)
+    coverage_chunks: list[RetrievedChunk] = Field(default_factory=list)
     agent_trace: list[AgentTrace] = Field(default_factory=list)
     synthesis_metadata: SynthesisMetadata = Field(default_factory=SynthesisMetadata)
     query_plan: QueryPlan | None = None
@@ -129,3 +165,5 @@ class UploadResponse(BaseModel):
     pages_loaded: int = 0
     chunks_indexed: int = 0
     latency_ms: float = 0.0
+    duplicate_document_skipped: bool = False
+    document_hash: str | None = None

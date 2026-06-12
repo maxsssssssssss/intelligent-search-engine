@@ -5,8 +5,9 @@ import os
 import re
 from typing import Protocol
 
+from backend.rag.config import DEFAULT_EMBEDDING_MODEL
 
-DEFAULT_EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+
 FALLBACK_DIMENSIONS = 384
 logger = logging.getLogger(__name__)
 

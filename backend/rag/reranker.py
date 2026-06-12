@@ -2,8 +2,9 @@ import logging
 import os
 import re
 
+from backend.rag.config import DEFAULT_RERANKER_MODEL
 
-DEFAULT_RERANKER_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+
 logger = logging.getLogger(__name__)
 
 
